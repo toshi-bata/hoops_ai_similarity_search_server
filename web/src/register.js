@@ -56,6 +56,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
   const summaryLine = el('register-summary');
   const gapLine = el('register-gap');
   const resubmitButton = el('register-resubmit');
+  const retryNote = el('register-retry-note');
   const reportPre = el('register-report');
   const jobsList = el('register-jobs-list');
   const folderInput = el('register-folder-input');
@@ -146,6 +147,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
 
   function onFolderChosen(event) {
     resetRunUi();
+    leaveRetryMode();
     setSelection(filterCad(event.target.files));
   }
 
@@ -273,10 +275,48 @@ export function createRegister({ getIndexName, onJobComplete }) {
     }
   }
 
+  // Time limit offered for a single retry: at least the server's retry budget,
+  // and at least three times what the previous job's last pass allowed, so a
+  // file that just exhausted a budget is not given the same one again. Jobs
+  // from before summary.passes existed carry only a bare time_limit, if any.
+  function retryTimeLimitDefault(planLimit, job) {
+    const s = (job && job.summary) || {};
+    const passes = Array.isArray(s.passes) ? s.passes : [];
+    const last = passes.length ? passes[passes.length - 1].time_limit : s.time_limit;
+    return Math.max(Number(planLimit) || 0, 3 * (Number(last) || 0));
+  }
+
+  // Retry mode: the dialog after a job that left retryable files. Resubmit is a
+  // single pass over those files, so the automatic Pass 2 controls are hidden
+  // and Workers / Time limit describe that one pass.
+  let retryMode = false;
+
+  function setRetryControlsHidden(hidden) {
+    el('register-retry').closest('label').hidden = hidden;
+    el('register-retry-workers-label').hidden = hidden;
+    el('register-retry-timelimit-label').hidden = hidden;
+  }
+
+  function enterRetryMode(count) {
+    retryMode = true;
+    setRetryControlsHidden(true);
+    retryNote.textContent = `Retry ${count} timed-out file(s) from the last job`;
+    retryNote.hidden = false;
+  }
+
+  function leaveRetryMode() {
+    if (!retryMode) return;
+    retryMode = false;
+    setRetryControlsHidden(false);
+    retryNote.hidden = true;
+    retryNote.textContent = '';
+    releasePlanFields();
+  }
+
   // Swap in the retry pass: fewer workers, a longer budget. index.html has
   // described this trade for as long as the fields have existed without ever
   // showing the numbers; this is where they become usable.
-  async function showRetryPassPlan(fileCount) {
+  async function showRetryPassPlan(fileCount, job) {
     const token = ++planToken;
     let plan;
     try {
@@ -285,7 +325,10 @@ export function createRegister({ getIndexName, onJobComplete }) {
       return;
     }
     if (token !== planToken) return;
-    applyPlan(plan.retry_pass, 'Retry pass');
+    applyPlan({
+      ...plan.retry_pass,
+      time_limit: retryTimeLimitDefault(plan.retry_pass.time_limit, job),
+    }, 'Retry pass');
   }
 
   // -- The run: hash -> exists -> upload -> queue -> poll -------------------
@@ -424,6 +467,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
   // the plan's upper bound, and sending it would stop the server sizing Pass 2
   // for the files that actually timed out.
   function readRetryOptions() {
+    if (retryMode) return { options: { retryTimeouts: false } };
     if (!el('register-retry').checked) return { options: {} };
     const options = { retryTimeouts: true };
     const fields = [
@@ -643,6 +687,9 @@ export function createRegister({ getIndexName, onJobComplete }) {
     resubmitButton.hidden = retryableIds.length === 0;
     if (retryableIds.length) {
       resubmitButton.textContent = `Resubmit ${retryableIds.length} retryable failure(s)`;
+      enterRetryMode(retryableIds.length);
+    } else {
+      leaveRetryMode();
     }
 
     // The run that queued this job decides what its own controls do now. Only
@@ -660,7 +707,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
     // fields with the values that pass actually uses. Pressing Resubmit then
     // runs the documented second pass instead of repeating the first one.
     if (retryableIds.length) {
-      showRetryPassPlan(retryableIds.length).catch(() => {});
+      showRetryPassPlan(retryableIds.length, job).catch(() => {});
     }
 
     // The report exists only once the job wrote one (report_url set). Fetch it
@@ -693,6 +740,8 @@ export function createRegister({ getIndexName, onJobComplete }) {
       setPhase(error, true);
       return;
     }
+    // A resubmit is a single pass: never chain another automatic retry.
+    options.retryTimeouts = false;
     // Capture before resetRunUi() clears retryableIds.
     const ids = retryableIds;
     resetRunUi();
@@ -759,6 +808,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
     const name = getIndexName();
     if (!name) return;
     resetRunUi();
+    leaveRetryMode();
     releasePlanFields();
     // Fills Workers / Time limit with the host's numbers right away; the count
     // is folded in once a folder is picked.
@@ -770,6 +820,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
 
   function close() {
     stopPolling();
+    leaveRetryMode();
     modal.hidden = true;
   }
 
@@ -779,6 +830,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
     const name = getIndexName();
     if (!name || !fileId) return;
     resetRunUi();
+    leaveRetryMode();
     setSelection([]);
     // This path queues immediately with no options, so the server sizes it;
     // showing resolved numbers the run never consulted would be a lie.
@@ -829,6 +881,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
     e.preventDefault();
     dropZone.classList.remove('is-drag');
     resetRunUi();
+    leaveRetryMode();
     setSelection(filterCad(e.dataTransfer.files));
   });
 

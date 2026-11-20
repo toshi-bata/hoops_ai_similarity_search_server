@@ -432,12 +432,15 @@ class TestTypedValuesSurviveTheNextPlan(unittest.TestCase):
         settled = self._body("async function onJobSettled(", "async function resubmit(")
         self.assertIn("releasePlanFields();", settled)
         # And nowhere else: a third call site would be another way to lose
-        # input without the user asking.
-        self.assertEqual(self.text.count("releasePlanFields();"), 2)
+        # input without the user asking. The one addition is leaving retry mode
+        # (a new file selection or a closed dialog), which is a fresh situation
+        # that must show the first-pass defaults again.
+        self.assertEqual(self.text.count("releasePlanFields();"), 3)
+        self.assertIn("releasePlanFields();", self._body("function leaveRetryMode() {", "\n  }"))
 
     def test_the_retry_values_are_still_applied_after_a_job(self):
         settled = self._body("async function onJobSettled(", "async function resubmit(")
-        self.assertIn("showRetryPassPlan(retryableIds.length)", settled)
+        self.assertIn("showRetryPassPlan(retryableIds.length, job)", settled)
         # The release has to come first, or a run configured by hand would
         # never see the retry pass's numbers.
         self.assertLess(
