@@ -184,7 +184,15 @@ secrets.
 - A valid **HOOPS AI license key and a HOOPS Visualize Web license key** — the
   second one is needed to author stream caches for the web viewer and to build
   the Shape Map point-cloud tool
-- HOOPS AI (CPU or GPU version) installed in the environment
+- HOOPS AI (CPU or GPU version) installed in the environment. Verified with
+  **HOOPS AI 1.2.0** (SIGNAL v3 embedding checkpoint) together with HOOPS
+  Exchange / Converter / HOOPS Visualize Web **26.9.0**. HOOPS AI 1.1 is no
+  longer the verified configuration, but the server keeps its 1.1 code paths
+  where 1.1 behaves differently (index statistics, registration progress,
+  `error_summary.json`, the Windows power-throttling opt-out).
+  **Indexes built with HOOPS AI 1.1 must be rebuilt for 1.2:** the v3 checkpoint
+  is a different model, so its vectors are not comparable with 1.1 vectors —
+  re-register the CAD files into a new index.
 - **HOOPS AI Tutorial Data Assets** — the pre-trained embedding model checkpoint
   is required to embed CAD shapes. Obtain the data assets from the Tech Soft 3D
   File Transfer service by following the
@@ -443,7 +451,9 @@ From the repository root:
 > while the app is in use, so registration can take well over half as long
 > again. The server declares itself and its embedding workers exempt at
 > startup, so no OS setting has to be changed. This applies when the server is
-> started as `main.py`, as above.
+> started as `main.py`, as above. HOOPS AI 1.2 now opts its own processes out
+> as well; the server's opt-out (`power_throttling.py`) is kept for HOOPS AI 1.1,
+> which does not.
 
 **Linux (headless server, no display):**
 ```bash
@@ -1016,6 +1026,13 @@ Serve the per-part PNG thumbnail (for gallery display) or the SCS stream cache
 time. Returns **404** when the asset does not exist. Paths are validated to stay
 within `indexes/<name>/`.
 
+Thumbnails and SCS are written by `hoops-converter`, whose per-call timeout is
+fixed at 30 seconds (up to 3 attempts) and cannot be changed by any setting. For
+a heavy part, or on a heavily loaded host, a part can therefore be registered
+with its embedding but without a thumbnail and 3D view (6 of 10,237 parts in the
+10,250-file run described under
+[Bulk registration jobs](#bulk-registration-jobs)).
+
 **Windows (PowerShell, `curl.exe`):**
 
 ```powershell
@@ -1309,6 +1326,17 @@ Cancellation takes effect **before** each pass starts, not during one, so split 
 large corpus into several jobs to keep cancellation and commit granularity under
 your control.
 
+**What `time_limit` means on HOOPS AI 1.2.** HOOPS AI 1.2 encodes files in small
+*packs* of several files each, and the time limit applies to a pack's cumulative
+time rather than to each file. One heavy file can therefore fail its whole pack;
+the SDK then retries the files of failed packs one by one (`phase: heavy`). Once
+every file has been read, the SDK runs inference for all of them in batches
+(`phase: inference`), and the server's Pass 2 finally handles the timeouts that
+remain. Measured example: 10,250 mechcad files with 15 workers and a 120-second
+limit — the first pass marked 1,464 files as failed, the SDK's one-by-one retry
+recovered 1,435 of them, and Pass 2 (3 workers, 3,600 seconds) recovered 29 of
+the 31 files it retried; the whole job took 3 h 4 min.
+
 In the browser, **Register…** runs both passes for you. Opening the dialog
 already fills **Workers** and **Time limit** with the numbers this host allows,
 and picking files refines them with the file count (a small selection lowers
@@ -1488,6 +1516,8 @@ the same directory is a deterministic startup error listing the candidates.
 > and every record carries the checkpoint hash. This release only *records* that
 > identity; it does not yet warn on a mismatch. Confirm the logged checkpoint
 > path/size matches the model an index was built with before swapping models.
+> In particular, an index built with HOOPS AI 1.1 must be rebuilt for 1.2 (v3
+> checkpoint), because the vectors come from a different model.
 
 ### Building the package (operator steps)
 
