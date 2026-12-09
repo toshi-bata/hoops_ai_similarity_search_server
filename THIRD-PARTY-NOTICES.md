@@ -23,20 +23,20 @@ Total packages: 51
 - `@lit-labs/ssr-dom-shim` 1.6.0 - license field: `BSD-3-Clause`
 - `@lit/context` 1.1.6 - license field: `BSD-3-Clause`
 - `@lit/reactive-element` 2.1.2 - license field: `BSD-3-Clause`
-- `@lit/task` 1.0.3 - license field: `BSD-3-Clause`
+- `@lit/task` 1.0.1 - license field: `BSD-3-Clause`
 - `@marijn/find-cluster-break` 1.0.4 - license field: `MIT`
-- `@ts3d-hoops/common` 2026.2.0 - license field: `Proprietary`
-- `@ts3d-hoops/sc-engine` 2026.2.0 - license field: `Proprietary`
-- `@ts3d-hoops/streamcache` 2026.2.0 - license field: `Proprietary`
-- `@ts3d-hoops/ui-kit` 2026.2.0 - license field: `Apache-2.0`
-- `@ts3d-hoops/web-viewer` 2026.2.0 - license field: `Proprietary`
-- `@ts3d-hoops/web-viewer-components` 2026.2.0 - license field: `Apache-2.0`
+- `@ts3d-hoops/common` 2026.9.0 - license field: `Proprietary`
+- `@ts3d-hoops/sc-engine` 2026.9.0 - license field: `Proprietary`
+- `@ts3d-hoops/streamcache` 2026.9.0 - license field: `Proprietary`
+- `@ts3d-hoops/ui-kit` 2026.9.0 - license field: `Apache-2.0`
+- `@ts3d-hoops/web-viewer` 2026.9.0 - license field: `Proprietary`
+- `@ts3d-hoops/web-viewer-components` 2026.9.0 - license field: `Apache-2.0`
 - `@types/raf` 3.4.3 - license field: `MIT`
 - `@types/trusted-types` 2.0.7 - license field: `MIT`
 - `bowser` 1.9.4 - license field: `MIT`
 - `canvg` 4.0.3 - license field: `MIT`
 - `color-name` 2.1.1 - license field: `MIT`
-- `color-string` 2.1.4 - license field: `MIT`
+- `color-string` 2.0.1 - license field: `MIT`
 - `core-util-is` 1.0.3 - license field: `MIT`
 - `crelt` 1.0.7 - license field: `MIT`
 - `immediate` 3.0.6 - license field: `MIT`
@@ -44,7 +44,7 @@ Total packages: 51
 - `isarray` 1.0.0 - license field: `MIT`
 - `jszip` 3.10.1 - license field: `(MIT OR GPL-3.0-or-later)`
 - `lie` 3.3.0 - license field: `MIT`
-- `lit` 3.3.3 - license field: `BSD-3-Clause`
+- `lit` 3.1.2 - license field: `BSD-3-Clause`
 - `lit-element` 4.2.2 - license field: `BSD-3-Clause`
 - `lit-html` 3.3.3 - license field: `BSD-3-Clause`
 - `pako` 1.0.11 - license field: `(MIT AND Zlib)`
@@ -483,10 +483,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## @lit/task 1.0.3
+## @lit/task 1.0.1
 
 - package.json `license`: `BSD-3-Clause`
-- Resolved from: https://registry.npmjs.org/@lit/task/-/task-1.0.3.tgz
+- Resolved from: https://registry.npmjs.org/@lit/task/-/task-1.0.1.tgz
 
 Verbatim `node_modules/@lit/task/LICENSE`:
 
@@ -556,10 +556,10 @@ THE SOFTWARE.
 
 ---
 
-## @ts3d-hoops/common 2026.2.0
+## @ts3d-hoops/common 2026.9.0
 
 - package.json `license`: `Proprietary`
-- Resolved from: https://registry.npmjs.org/@ts3d-hoops/common/-/common-2026.2.0.tgz
+- Resolved from: https://registry.npmjs.org/@ts3d-hoops/common/-/common-2026.9.0.tgz
 
 No LICENSE/NOTICE/COPYING file in the package. Verbatim License section of `node_modules/@ts3d-hoops/common/README.md`:
 
@@ -571,10 +571,10 @@ Commercial license. For evaluation or production licensing, contact Tech Soft 3D
 
 ---
 
-## @ts3d-hoops/sc-engine 2026.2.0
+## @ts3d-hoops/sc-engine 2026.9.0
 
 - package.json `license`: `Proprietary`
-- Resolved from: https://registry.npmjs.org/@ts3d-hoops/sc-engine/-/sc-engine-2026.2.0.tgz
+- Resolved from: https://registry.npmjs.org/@ts3d-hoops/sc-engine/-/sc-engine-2026.9.0.tgz
 
 No LICENSE/NOTICE/COPYING file in the package. Verbatim License section of `node_modules/@ts3d-hoops/sc-engine/README.md`:
 
@@ -586,10 +586,10 @@ Commercial license. For evaluation or production licensing, contact Tech Soft 3D
 
 ---
 
-## @ts3d-hoops/streamcache 2026.2.0
+## @ts3d-hoops/streamcache 2026.9.0
 
 - package.json `license`: `Proprietary`
-- Resolved from: https://registry.npmjs.org/@ts3d-hoops/streamcache/-/streamcache-2026.2.0.tgz
+- Resolved from: https://registry.npmjs.org/@ts3d-hoops/streamcache/-/streamcache-2026.9.0.tgz
 
 No LICENSE/NOTICE/COPYING file in the package. Verbatim License section of `node_modules/@ts3d-hoops/streamcache/README.md`:
 
@@ -601,10 +601,10 @@ Commercial license. For evaluation or production licensing, contact Tech Soft 3D
 
 ---
 
-## @ts3d-hoops/ui-kit 2026.2.0
+## @ts3d-hoops/ui-kit 2026.9.0
 
 - package.json `license`: `Apache-2.0`
-- Resolved from: https://registry.npmjs.org/@ts3d-hoops/ui-kit/-/ui-kit-2026.2.0.tgz
+- Resolved from: https://registry.npmjs.org/@ts3d-hoops/ui-kit/-/ui-kit-2026.9.0.tgz
 
 Verbatim `node_modules/@ts3d-hoops/ui-kit/LICENSE`:
 
@@ -810,19 +810,19 @@ Verbatim `node_modules/@ts3d-hoops/ui-kit/LICENSE`:
 
 ---
 
-## @ts3d-hoops/web-viewer 2026.2.0
+## @ts3d-hoops/web-viewer 2026.9.0
 
 - package.json `license`: `Proprietary`
-- Resolved from: https://registry.npmjs.org/@ts3d-hoops/web-viewer/-/web-viewer-2026.2.0.tgz
+- Resolved from: https://registry.npmjs.org/@ts3d-hoops/web-viewer/-/web-viewer-2026.9.0.tgz
 
 No LICENSE/NOTICE/COPYING file and no README License section found in the installed package.
 
 ---
 
-## @ts3d-hoops/web-viewer-components 2026.2.0
+## @ts3d-hoops/web-viewer-components 2026.9.0
 
 - package.json `license`: `Apache-2.0`
-- Resolved from: https://registry.npmjs.org/@ts3d-hoops/web-viewer-components/-/web-viewer-components-2026.2.0.tgz
+- Resolved from: https://registry.npmjs.org/@ts3d-hoops/web-viewer-components/-/web-viewer-components-2026.9.0.tgz
 
 Verbatim `node_modules/@ts3d-hoops/web-viewer-components/LICENSE`:
 
@@ -1198,10 +1198,10 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ---
 
-## color-string 2.1.4
+## color-string 2.0.1
 
 - package.json `license`: `MIT`
-- Resolved from: https://registry.npmjs.org/color-string/-/color-string-2.1.4.tgz
+- Resolved from: https://registry.npmjs.org/color-string/-/color-string-2.0.1.tgz
 
 Verbatim `node_modules/color-string/LICENSE`:
 
@@ -2068,10 +2068,10 @@ The above copyright notice and this permission notice shall be included in all c
 
 ---
 
-## lit 3.3.3
+## lit 3.1.2
 
 - package.json `license`: `BSD-3-Clause`
-- Resolved from: https://registry.npmjs.org/lit/-/lit-3.3.3.tgz
+- Resolved from: https://registry.npmjs.org/lit/-/lit-3.1.2.tgz
 
 Verbatim `node_modules/lit/LICENSE`:
 
