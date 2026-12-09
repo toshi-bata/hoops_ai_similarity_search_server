@@ -15,12 +15,12 @@ workload runs. Each call runs in an isolated block so that one failure does not
 drop the modules the other blocks would import; failures are reported on stderr.
 
 Usage:
-    export HOOPS_AI_HOME=/path/to/HOOPS_AI/V1.1
+    export HOOPS_AI_HOME=/path/to/HOOPS_AI/V1.2
     export HOOPS_AI_LICENSE='...'
     export DISPLAY=:99   # In headless environments, make sure Xvfb is running
     python3 tools/trace_modules.py \
         --cad-file /path/to/sample.step \
-        --embed-ckpt /path/to/ts3d_2M_hoops_embeddings_SIGNAL-preview.ckpt \
+        --embed-ckpt "$HOOPS_AI_HOME/HOOPS-AI-tutorials/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
         --out /tmp/used_top_level_modules.txt
 
 The site-packages path is built automatically from $HOOPS_AI_HOME

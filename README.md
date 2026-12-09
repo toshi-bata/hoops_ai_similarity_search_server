@@ -202,16 +202,22 @@ secrets.
   examples below use this name). HOOPS AI 1.1 shipped
   `ts3d_2M_hoops_embeddings_SIGNAL-preview.ckpt` instead.
 
-  > The [HOOPS-AI-tutorials](https://github.com/techsoft3d/HOOPS-AI-tutorials/tree/main)
-  > GitHub repository holds only the tutorial *notebooks* (sample code). This
-  > server does **not** depend on those notebooks — it depends on the tutorial
-  > **data asset** (the model checkpoint) distributed separately via File Transfer.
+  > On HOOPS AI 1.1, the [HOOPS-AI-tutorials](https://github.com/techsoft3d/HOOPS-AI-tutorials/tree/main)
+  > GitHub repository held only the tutorial *notebooks* (sample code), and the
+  > model checkpoint was a **data asset** distributed separately via File
+  > Transfer. On HOOPS AI 1.2 the checkpoint is in the HOOPS-AI-tutorials
+  > folder's `packages/trained_ml_models/`. Either way this server does **not**
+  > depend on the notebooks — only on the checkpoint.
 
   **Directory layout** — `packages/` must reside directly under
-  `HOOPS_AI_SDK_DIR`:
+  `HOOPS_AI_SDK_DIR`. On HOOPS AI 1.2 the checkpoint ships in the
+  HOOPS-AI-tutorials folder, so point `HOOPS_AI_SDK_DIR` at that folder (for
+  example `C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials`). On HOOPS AI 1.1 it pointed
+  at the SDK install directory, which had `packages/` (with
+  `ts3d_2M_hoops_embeddings_SIGNAL-preview.ckpt`) underneath:
 
   ```
-  <HOOPS_AI_SDK_DIR>/
+  <HOOPS_AI_SDK_DIR>/            # 1.2: the HOOPS-AI-tutorials folder
   └── packages/
       └── trained_ml_models/
           └── HOOPS_Embeddings_SIGNAL_v3.ckpt
@@ -277,7 +283,7 @@ cp .env.example .env
 | Variable | Required | Description |
 |---|---|---|
 | `HOOPS_AI_LICENSE` | dev fallback | Your HOOPS AI license key. Read **only** from the `.env` file, never from system environment variables. In a redistributed package the key is supplied by the compiled license shim instead; this `.env` value is a development-only fallback (see *License key handling*). |
-| `HOOPS_AI_SDK_DIR` | optional | Absolute path to a HOOPS AI SDK install directory (must contain `packages/`). Lets a machine with a full SDK install reuse that install's bundled checkpoints. When unset (a redistributed package), checkpoints are resolved from the data root and app directory; named indexes still work. |
+| `HOOPS_AI_SDK_DIR` | optional | Absolute path to the directory that contains `packages/trained_ml_models/`: the HOOPS-AI-tutorials folder on HOOPS AI 1.2, the SDK install directory on HOOPS AI 1.1. Lets a development machine reuse the checkpoints that ship there. When unset (a redistributed package), checkpoints are resolved from the data root and app directory; named indexes still work. |
 | `HOOPS_AI_DATA_DIR` | optional | Parent directory for `uploads/ indexes/ jobs/ out/ embeddings_cache/ models/`. When unset it defaults to `<app>/data` (see [Data directories](#data-directories) — the runtime directories live under `data/`, separate from the source). Set it to place the data on another volume. |
 | `HOOPS_AI_EMBEDDINGS_MODEL_NAME` | optional | Name of the embeddings checkpoint `*.ckpt` file to use (e.g. `HOOPS_Embeddings_SIGNAL_v3.ckpt`). When set, the file is looked up in `<DATA_ROOT>/models/`, then `<APP_ROOT>/models/`, then `<HOOPS_AI_SDK_DIR>/packages/trained_ml_models/` (first match wins; other `*.ckpt` next to it are ignored). When unset, exactly one `*.ckpt` is resolved from `<DATA_ROOT>/models/` then `<APP_ROOT>/models/`. |
 | `HOOPS_AI_INDEX_CACHE_MAX_MB` | optional | Memory budget for the in-process **named-index write store** (used by create/add/remove, not by search). Least-recently-used indexes are evicted above this and transparently reloaded from disk on next write. Defaults to `1024` (about three `tmcad`-sized indexes). See [Memory sizing](#memory-sizing). |
@@ -298,7 +304,7 @@ Example `.env`:
 
 ```
 HOOPS_AI_LICENSE=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-HOOPS_AI_SDK_DIR=C:\hoops_ai
+HOOPS_AI_SDK_DIR=C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials
 HOOPS_AI_EMBEDDINGS_MODEL_NAME=HOOPS_Embeddings_SIGNAL_v3.ckpt
 ```
 
@@ -1532,29 +1538,29 @@ build the package:
 
 ```powershell
 # Windows PowerShell
-$env:HOOPS_AI_HOME = "C:\SDK\HOOPS_AI\V1.1"
+$env:HOOPS_AI_HOME = "C:\SDK\HOOPS_AI\V1.2"
 $env:HOOPS_AI_LICENSE = '<your-key>'   # single quotes: PowerShell does not expand $
 python tools/trace_modules.py `
     --cad-file C:\path\to\sample.step `
-    --embed-ckpt "$env:HOOPS_AI_HOME\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
+    --embed-ckpt "$env:HOOPS_AI_HOME\HOOPS-AI-tutorials\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
     --out C:\temp\used_top_level_modules.txt
 .\tools\build_redist_package.ps1 `
     -ModulesFile C:\temp\used_top_level_modules.txt `
-    -Ckpt "$env:HOOPS_AI_HOME\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
+    -Ckpt "$env:HOOPS_AI_HOME\HOOPS-AI-tutorials\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
     -OutDir C:\temp\redist_out
 ```
 
 ```bash
 # Linux (bash)
-export HOOPS_AI_HOME="$HOME/SDK/HOOPS_AI/V1.1"
+export HOOPS_AI_HOME="$HOME/SDK/HOOPS_AI/V1.2"
 export HOOPS_AI_LICENSE='<your-key>'   # single quotes: the shell does not expand $
 python3 tools/trace_modules.py \
     --cad-file /path/to/sample.step \
-    --embed-ckpt "$HOOPS_AI_HOME/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
+    --embed-ckpt "$HOOPS_AI_HOME/HOOPS-AI-tutorials/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
     --out /tmp/used_top_level_modules.txt
 tools/build_redist_package.sh \
     --modules-file /tmp/used_top_level_modules.txt \
-    --ckpt "$HOOPS_AI_HOME/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
+    --ckpt "$HOOPS_AI_HOME/HOOPS-AI-tutorials/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
     --out-dir /tmp/redist_out
 ```
 

@@ -31,10 +31,10 @@
     Optional sample CAD files to include under samples\.
 
 .EXAMPLE
-    $env:HOOPS_AI_HOME = "C:\SDK\HOOPS_AI\V1.1"
+    $env:HOOPS_AI_HOME = "C:\SDK\HOOPS_AI\V1.2"
     .\tools\build_redist_package.ps1 `
         -ModulesFile C:\temp\used_top_level_modules.txt `
-        -Ckpt "$env:HOOPS_AI_HOME\packages\trained_ml_models\ts3d_2M_hoops_embeddings_SIGNAL-preview.ckpt" `
+        -Ckpt "$env:HOOPS_AI_HOME\HOOPS-AI-tutorials\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
         -OutDir C:\temp\redist_out
 
 .NOTES
