@@ -2021,10 +2021,45 @@ def _resolve_index_asset(name: str, part_id: str, asset: str) -> Optional[pathli
     return candidate if candidate.is_file() else None
 
 
-def _compute_faiss_stats(vs: Any) -> dict[str, int]:
-    """Derive file/body/assembly/single-part counts from a FaissVectorStore.
+def _file_body_counts(vs: Any, ids: list[str]) -> "Counter[str]":
+    """Count body rows per file id from the store's public per-row metadata.
 
-    Reads the underlying IndexIDMap directly (verified against hoops_ai 1.1.0).
+    Every row this server writes carries ``file_id`` (equal to the record id),
+    so the normal case is a plain count. Rows without ``file_id`` (written by
+    another tool) cannot be tied to an id because get_all_metadata() returns no
+    ids; they are attributed to the ids no other row claims only when that is
+    unambiguous -- one unclaimed id takes all of them, or as many orphan rows as
+    unclaimed ids means one body each (every id has at least one row). Otherwise
+    they are left out, as hoops_ai_native_bridge does: ``bodies`` still counts
+    them but assemblies + single_part may fall short of ``files``.
+    """
+    from collections import Counter
+
+    counts: Counter[str] = Counter()
+    orphan_rows = 0
+    for md in vs.get_all_metadata():
+        fid = md.get("file_id") if isinstance(md, dict) else None
+        if fid is None:
+            orphan_rows += 1
+        else:
+            counts[str(fid)] += 1
+    if orphan_rows:
+        unclaimed = [i for i in ids if i not in counts]
+        if len(unclaimed) == 1:
+            counts[unclaimed[0]] = orphan_rows
+        elif unclaimed and len(unclaimed) == orphan_rows:
+            for i in unclaimed:
+                counts[i] = 1
+    return counts
+
+
+def _compute_faiss_stats_legacy(vs: Any) -> tuple[int, int, "Counter[int]"]:
+    """hoops_ai 1.1: no public count()/get_all_metadata(); read the private id map.
+
+    In 1.1 ``_index.id_map`` holds one integer per row that is shared by every
+    body of a file and ``_id_to_int`` maps each file id to it. hoops_ai 1.2
+    removed ``_id_to_int`` and made ``id_map`` a per-row position, so this path
+    must never run against 1.2.
     """
     import faiss
     from collections import Counter
@@ -2034,6 +2069,27 @@ def _compute_faiss_stats(vs: Any) -> dict[str, int]:
     bodies = int(index.ntotal)
     counts = Counter(int(x) for x in idm.tolist())
     files = len(vs._id_to_int)
+    return files, bodies, counts
+
+
+def _compute_faiss_stats(vs: Any) -> dict[str, int]:
+    """Derive file/body/assembly/single-part counts from a FaissVectorStore.
+
+    Uses only the public, read-only FaissVectorStore API of hoops_ai 1.2:
+    ``count()`` (body rows), ``get_ids()`` (unique file ids) and
+    ``get_all_metadata()`` (per-row metadata, counted by ``file_id``). With
+    hoops_ai 1.1, which lacks part of that API, the resulting AttributeError
+    switches to reading the private id map instead (see
+    _compute_faiss_stats_legacy). Both 1.1 and 1.2 are supported; the counting
+    matches hoops_ai_native_bridge's index_counts().
+    """
+    try:
+        ids = [str(i) for i in vs.get_ids()]
+        bodies = int(vs.count())
+        counts = _file_body_counts(vs, ids)
+        files = len(ids)
+    except AttributeError:
+        files, bodies, counts = _compute_faiss_stats_legacy(vs)
     assemblies = sum(1 for v in counts.values() if v >= 2)
     single = sum(1 for v in counts.values() if v == 1)
     return {"files": files, "bodies": bodies, "assemblies": assemblies, "single_part": single}

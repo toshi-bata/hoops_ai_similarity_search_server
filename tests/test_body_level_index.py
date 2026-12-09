@@ -6,6 +6,7 @@ Covers the pure/testable pieces of the schema-v2 change:
   * schema fallback (index.json / model.json / neither)
   * OBB serialisation guard (drop when > 512 bytes or not JSON-serialisable)
   * per-part asset resolution path-traversal protection
+  * index statistics via the public FaissVectorStore API (1.2) and the 1.1 fallback
 
 FaissVectorStore is faked; no HOOPS AI license is required.
 """
@@ -738,6 +739,80 @@ class TestEmbedBodiesOrdering(unittest.TestCase):
         self.assertTrue(records)
         for r in records:
             self.assertEqual(r.metadata["_hoops_ai_version"], "9.9.9")
+
+
+class _PublicStore:
+    """FaissVectorStore stand-in exposing the hoops_ai 1.2 public API only."""
+
+    def __init__(self, rows):
+        self._rows = [rid for rid, _ in rows]
+        self._meta = [md for _, md in rows]
+
+    def count(self):
+        return len(self._rows)
+
+    def get_ids(self):
+        return list(dict.fromkeys(self._rows))
+
+    def get_all_metadata(self):
+        return list(self._meta)
+
+
+class TestComputeFaissStats(unittest.TestCase):
+    def _rows(self, bodies_by_id, with_file_id=True):
+        return [
+            (fid, {"file_id": fid} if with_file_id else {})
+            for fid, n in bodies_by_id.items()
+            for _ in range(n)
+        ]
+
+    def test_public_api_counts_files_bodies_assemblies_and_singles(self):
+        vs = _PublicStore(self._rows({"a": 3, "b": 1, "c": 2, "d": 1}))
+        self.assertEqual(
+            index_registry._compute_faiss_stats(vs),
+            {"files": 4, "bodies": 7, "assemblies": 2, "single_part": 2},
+        )
+
+    def test_public_api_empty_store(self):
+        self.assertEqual(
+            index_registry._compute_faiss_stats(_PublicStore([])),
+            {"files": 0, "bodies": 0, "assemblies": 0, "single_part": 0},
+        )
+
+    def test_rows_without_file_id_go_to_the_only_unclaimed_id(self):
+        rows = self._rows({"a": 2}) + self._rows({"b": 3}, with_file_id=False)
+        stats = index_registry._compute_faiss_stats(_PublicStore(rows))
+        self.assertEqual(stats, {"files": 2, "bodies": 5, "assemblies": 2, "single_part": 0})
+
+    def test_rows_without_file_id_are_singles_when_one_per_unclaimed_id(self):
+        rows = self._rows({"a": 2}) + self._rows({"b": 1, "c": 1}, with_file_id=False)
+        stats = index_registry._compute_faiss_stats(_PublicStore(rows))
+        self.assertEqual(stats, {"files": 3, "bodies": 4, "assemblies": 1, "single_part": 2})
+
+    def test_ambiguous_rows_without_file_id_are_left_out(self):
+        rows = self._rows({"a": 1}) + self._rows({"b": 2, "c": 1}, with_file_id=False)
+        stats = index_registry._compute_faiss_stats(_PublicStore(rows))
+        self.assertEqual(stats, {"files": 3, "bodies": 4, "assemblies": 0, "single_part": 1})
+
+    def test_store_without_public_api_uses_the_legacy_id_map(self):
+        # hoops_ai 1.1: one shared integer per file in _index.id_map.
+        idm = [7, 7, 7, 8, 9, 9]
+        legacy = SimpleNamespace(
+            _index=SimpleNamespace(id_map=object(), ntotal=len(idm)),
+            _id_to_int={"a": 7, "b": 8, "c": 9},
+        )
+        fake_faiss = SimpleNamespace(
+            vector_to_array=lambda _v: SimpleNamespace(tolist=lambda: list(idm))
+        )
+        with patch.dict(sys.modules, {"faiss": fake_faiss}):
+            stats = index_registry._compute_faiss_stats(legacy)
+        self.assertEqual(stats, {"files": 3, "bodies": 6, "assemblies": 2, "single_part": 1})
+
+    def test_public_api_never_touches_private_attributes(self):
+        vs = _PublicStore(self._rows({"a": 2}))
+        with patch.dict(sys.modules, {"faiss": None}):
+            stats = index_registry._compute_faiss_stats(vs)
+        self.assertEqual(stats["assemblies"], 1)
 
 
 if __name__ == "__main__":

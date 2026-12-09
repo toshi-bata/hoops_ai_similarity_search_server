@@ -206,13 +206,23 @@ def run_traced_workload(cad_file: str, embed_ckpt: str) -> None:
             predictor.infer(hits, ["Material", "UnitCost"])
 
     def block_index_stats() -> None:
-        # index_registry.get_index_stats() / _compute_faiss_stats(): faiss.vector_to_array(vs._index.id_map).
+        # index_registry.get_index_stats() / _compute_faiss_stats(): the public
+        # vs.get_ids() / vs.count() / vs.get_all_metadata(), falling back to
+        # _compute_faiss_stats_legacy()'s faiss.vector_to_array(vs._index.id_map)
+        # on hoops_ai 1.1 (AttributeError), so the trace loads the same modules.
         vs = state.get("vs")
         if vs is None:
             return
-        import faiss
+        from collections import Counter
 
-        faiss.vector_to_array(vs._index.id_map)
+        try:
+            vs.get_ids()
+            vs.count()
+            Counter(md.get("file_id") for md in vs.get_all_metadata() if isinstance(md, dict))
+        except AttributeError:
+            import faiss
+
+            faiss.vector_to_array(vs._index.id_map)
 
     def block_kmeans() -> None:
         # shape_map._shape_map_cluster() clustering / vendor/assembly_matcher.py:
