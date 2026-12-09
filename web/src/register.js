@@ -76,9 +76,23 @@ export function createRegister({ getIndexName, onJobComplete }) {
   // the single-file and resubmit paths have no prep, so their job fills 0..100.
   let embedBase = 0;
   let embedSpan = 100;
+  // The followed job's Pass 1 file count, remembered so Pass 2 (whose total is
+  // only the retry set) can size its own stretch of the bar. Reset per job.
+  let pass1Total = 0;
 
   function clamp01(x) {
     return Math.max(0, Math.min(1, x));
+  }
+
+  // Shade the part of the fill that belongs to Pass 2 differently from Pass 1's
+  // (both are percentages of the whole track). `pass1End` null clears it.
+  function setPass2Split(pass1End, overall) {
+    const split = pass1End != null && overall > 0;
+    progressBox.classList.toggle('is-pass2', split);
+    barFill.style.setProperty(
+      '--pass1-end',
+      split ? `${(100 * clamp01(pass1End / overall)).toFixed(2)}%` : '100%',
+    );
   }
 
   // Drive the one overall progress bar. `indeterminate` sweeps an animated
@@ -110,6 +124,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
     stopPolling();
     progressBox.hidden = true;
     progressBox.classList.remove('is-indeterminate');
+    setPass2Split(null, 0);
     resultBox.hidden = true;
     resubmitButton.hidden = true;
     reportPre.textContent = '';
@@ -601,11 +616,21 @@ export function createRegister({ getIndexName, onJobComplete }) {
     let fraction = started ? clamp01(done / total) : 0;
     if (started && heavy) fraction = clamp01((total - phaseTotal + done) / total);
     if (started && inference) fraction = 1;
-    // Pass 1 is complete by definition once Pass 2 runs, and the counters
-    // restart at the retry set; holding the bar full keeps it from sliding back.
-    const overall = retrying
-      ? embedBase + embedSpan
-      : embedBase + fraction * embedSpan;
+    // Max, not assignment: a poll landing between the server's set_total() for
+    // Pass 2 and its phase switch would otherwise take the retry count.
+    if (started && !retrying) pass1Total = Math.max(pass1Total, total);
+    // Pass 2 gets its own stretch at the end of the bar instead of redrawing
+    // over Pass 1's: Pass 1 is complete by definition once Pass 2 runs, so it
+    // keeps a share weighted by file count (all of Pass 1 against the retry
+    // set), and the retry fills the rest by done/total. A job followed only
+    // from Pass 2 on never showed its Pass 1 total; it splits the bar in half.
+    let pass1End = null;
+    let overall = embedBase + fraction * embedSpan;
+    if (retrying) {
+      const share = pass1Total > 0 && started ? pass1Total / (pass1Total + total) : 0.5;
+      pass1End = embedBase + share * embedSpan;
+      overall = pass1End + (started ? clamp01(done / total) : 0) * (1 - share) * embedSpan;
+    }
     const indeterminate = !started && !TERMINAL.has(job.status);
     let count = `${done} / ${total}`;
     if (heavy) count = `${done} / ${phaseTotal} (retrying files from failed packs)`;
@@ -618,6 +643,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
     if (p.errors) bits.push(`${p.errors} error(s)`);
     if (p.heavy) bits.push(`${p.heavy} heavy`);
     setOverall(overall, bits.join('  \u00b7  '), { indeterminate, showCancel: true });
+    setPass2Split(pass1End, overall);
     // Cancellation only bites before embedding starts; once running it may not
     // stop, so reflect that a request is already in flight.
     cancelButton.disabled = job.cancel_requested;
@@ -626,6 +652,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
 
   async function followJob(name, jobId, onSettled = null) {
     stopPolling();
+    pass1Total = 0;
     cancelButton.dataset.jobId = jobId;
     const tick = async () => {
       let job;

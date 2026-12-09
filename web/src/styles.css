@@ -2018,6 +2018,17 @@ body {
   transition: width 0.2s ease;
 }
 
+/* Pass 2 of a job: the fill up to --pass1-end (Pass 1, complete) stays solid
+   and the rest (the retry pass) is lighter, so the two passes read as separate
+   stretches of one bar rather than one drawn over the other. */
+.register-progress.is-pass2 .register-bar-fill {
+  background: linear-gradient(
+    90deg,
+    var(--accent) var(--pass1-end, 100%),
+    color-mix(in srgb, var(--accent) 55%, white) var(--pass1-end, 100%)
+  );
+}
+
 /* Steps that cannot report a percentage (exists check, queuing, a job that
    has not started embedding) sweep a stripe across the whole track so they
    read as "working" rather than "stuck", while the solid fill still shows any
