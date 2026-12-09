@@ -1300,7 +1300,10 @@ failures whose `retryable` is true as a second job with few `workers` and a long
 `progress.current_pass` is `2`, and `done` / `total` count only the files being
 retried. `progress.phase_total` is the SDK progress bar's own total: in HOOPS AI
 1.2's `heavy` phase, which retries the files of failed packs one by one, `done`
-counts against it (the files being retried) rather than against `total`. Non-retryable failures are
+counts against it (the files being retried) rather than against `total`. In the
+`inference` phase that follows (`Embedding bodies`), `progress.phase_done` /
+`phase_total` count inference batches, not files, and `done` keeps the last file
+count. Non-retryable failures are
 deterministic CAD errors that will never succeed, however long the budget.
 Cancellation takes effect **before** each pass starts, not during one, so split a
 large corpus into several jobs to keep cancellation and commit granularity under

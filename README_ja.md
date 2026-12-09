@@ -1289,7 +1289,9 @@ curl -X POST "http://127.0.0.1:8000/similarity/index/my-parts/jobs/add" \
 `retry`、`progress.current_pass` が `2` で、`done` / `total` は再試行するファイルだけを
 数えます。`progress.phase_total` は SDK の進捗バー自体の分母です。HOOPS AI 1.2 の
 `heavy` フェーズ（失敗したパックのファイルを 1 件ずつやり直す段階）では、`done` は
-`total` ではなくこの値（やり直すファイル数）に対して進みます。再試行不可の失敗は決定的な CAD エラーであり、
+`total` ではなくこの値（やり直すファイル数）に対して進みます。その後の `inference`
+フェーズ（`Embedding bodies`）では、`progress.phase_done` / `phase_total` はファイル数
+ではなく推論のバッチ数を数え、`done` は最後のファイル数のままです。再試行不可の失敗は決定的な CAD エラーであり、
 予算をどれだけ与えても決して成功しません。キャンセルは各パスが始まる
 **前** にのみ有効になるため、大規模なコーパスは複数のジョブに分割して、キャンセルと
 コミットの粒度を制御下に置いてください。

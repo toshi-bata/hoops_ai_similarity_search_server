@@ -414,14 +414,19 @@ def run_index_add_job(
     # stays the number of files this job submitted, which is the number the
     # client asked about; the bar's own total goes to progress.phase_total. They
     # differ in hoops_ai 1.2's "heavy" phase, whose bar counts only the files of
-    # the failed packs being retried one by one (e.g. 1464 of 10250).
+    # the failed packs being retried one by one (e.g. 1464 of 10250). The bar's
+    # count goes to progress.phase_done; it is also progress.done except in the
+    # "inference" phase, whose bar counts inference batches rather than files,
+    # so done keeps the last file count.
     seen_phase = {"value": "embedding"}
     current_pass = {"value": 1}
 
     def _on_progress(
         phase: str, done: int, bar_total: int, err_count: int, heavy: int
     ) -> None:
-        fields: dict[str, Any] = {"done": int(done), "phase_total": int(bar_total)}
+        fields: dict[str, Any] = {"phase_done": int(done), "phase_total": int(bar_total)}
+        if phase != "inference":
+            fields["done"] = int(done)
         if err_count >= 0:
             fields["errors"] = int(err_count)
         if heavy >= 0:
@@ -528,7 +533,7 @@ def run_index_add_job(
         ctx.set_total(len(retry_ids))
         ctx.set_progress(**{
             "pass": 2, "phase": "retry", "done": 0, "errors": 0, "heavy": 0,
-            "phase_total": 0,
+            "phase_done": 0, "phase_total": 0,
         })
         t1 = time.perf_counter()
         result2: dict[str, Any] = {}

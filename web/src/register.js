@@ -594,20 +594,26 @@ export function createRegister({ getIndexName, onJobComplete }) {
     // retry set plus the retried ones -- so it does not drop back to done/total.
     const phaseTotal = p.phase_total || 0;
     const heavy = !retrying && p.phase === 'heavy' && phaseTotal > 0;
+    // hoops_ai 1.2 reads every file before it runs inference ('Embedding
+    // bodies'), whose counters are batches rather than files: the file part of
+    // the bar is complete and the text carries the batch count.
+    const inference = !retrying && p.phase === 'inference';
     let fraction = started ? clamp01(done / total) : 0;
     if (started && heavy) fraction = clamp01((total - phaseTotal + done) / total);
+    if (started && inference) fraction = 1;
     // Pass 1 is complete by definition once Pass 2 runs, and the counters
     // restart at the retry set; holding the bar full keeps it from sliding back.
     const overall = retrying
       ? embedBase + embedSpan
       : embedBase + fraction * embedSpan;
     const indeterminate = !started && !TERMINAL.has(job.status);
+    let count = `${done} / ${total}`;
+    if (heavy) count = `${done} / ${phaseTotal} (retrying files from failed packs)`;
+    if (inference) count = `${p.phase_done || 0} / ${phaseTotal} batches`;
     const bits = [
       `${job.status}`,
       retrying ? `Pass 2: retrying ${total} timed-out file(s)` : `phase: ${p.phase || '-'}`,
-      heavy
-        ? `${done} / ${phaseTotal} (retrying files from failed packs)`
-        : `${done} / ${total}`,
+      count,
     ];
     if (p.errors) bits.push(`${p.errors} error(s)`);
     if (p.heavy) bits.push(`${p.heavy} heavy`);

@@ -113,15 +113,18 @@ class JobProgress(BaseModel):
     # second pass, then "done". done/errors/heavy advance live: they are parsed
     # from the SDK's own progress bar. During the second pass, total and done
     # count only the files being retried. total is always a file count for the
-    # current pass; phase_total is the SDK bar's own total for the current
-    # phase (0 until a bar is seen). In the "heavy" phase it is the number of
-    # files being retried one by one, which done counts against.
+    # current pass; phase_done / phase_total are the SDK bar's own counters for
+    # the current phase (0 until a bar is seen). In the "heavy" phase they count
+    # the files being retried one by one, and done counts against phase_total.
+    # In the "inference" phase (hoops_ai 1.2's 'Embedding bodies') they count
+    # inference batches, and done keeps the last file count.
     phase: str
     done: int
     total: int
     errors: int
     heavy: int = 0
     current_pass: int = 1
+    phase_done: int = 0
     phase_total: int = 0
 
 
@@ -182,6 +185,7 @@ def _public_job(record: dict) -> JobStatusResponse:
             errors=int(progress.get("errors", 0)),
             heavy=int(progress.get("heavy", 0)),
             current_pass=int(progress.get("pass", 1)),
+            phase_done=int(progress.get("phase_done") or 0),
             phase_total=int(progress.get("phase_total") or 0),
         ),
         summary=record.get("summary") or {},

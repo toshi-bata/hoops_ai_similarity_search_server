@@ -541,7 +541,9 @@ class TestLiveProgress(TestRunIndexAddJob):
         ctx = _FakeCtx()
         ctx.on_progress = lambda **f: seen.append(dict(f))
         core.run_index_add_job(ctx, "idx", ["0", "1"])
-        self.assertIn({"done": 1, "phase_total": 2, "errors": 0, "heavy": 0}, seen)
+        self.assertIn(
+            {"phase_done": 1, "phase_total": 2, "done": 1, "errors": 0, "heavy": 0}, seen
+        )
 
     def test_the_final_count_is_absolute_not_incremental(self):
         # The live callback already moved done/errors; the closing update must
@@ -578,6 +580,16 @@ class TestLiveProgress(TestRunIndexAddJob):
         heavy = [f for f in seen if f.get("phase") == "heavy"]
         self.assertEqual((heavy[0]["done"], heavy[0]["phase_total"]), (1, 3))
         self.assertEqual(ctx.total, 4)
+
+    def test_inference_batches_never_overwrite_the_file_count(self):
+        seen = []
+        self._fake(progress=[("embedding", 2, 2, 0, 0), ("inference", 1, 40, -1, -1)])
+        ctx = _FakeCtx()
+        ctx.on_progress = lambda **f: seen.append(dict(f))
+        core.run_index_add_job(ctx, "idx", ["0", "1"])
+        inference = next(f for f in seen if f.get("phase") == "inference")
+        self.assertNotIn("done", inference)
+        self.assertEqual((inference["phase_done"], inference["phase_total"]), (1, 40))
 
     def test_phase_total_is_published_on_the_job_progress(self):
         from routers import index_jobs
@@ -1006,8 +1018,20 @@ class TestProgressShim(unittest.TestCase):
         self.assertEqual(first[-1][0], "heavy")
         self.assertEqual(self._feed("Encoding CAD data: 0/2 [errors=0]")[0][0], "embedding")
 
-    def test_embedding_bodies_is_ignored(self):
-        self.assertEqual(self._feed("Embedding bodies: 100%|##| 2/2 [00:01<00:00]"), [])
+    def test_embedding_bodies_is_reported_as_inference(self):
+        seen = self._feed(
+            "Encoding CAD packs: 100%|##| 50/50 [pool=4, errors=0, heavy=0]",
+            "Embedding bodies:   3%|#| 12/400 [00:30<16:10]",
+        )
+        self.assertEqual(seen[-1], ("inference", 12, 400, -1, -1))
+
+    def test_inference_after_the_retry_bar_is_still_inference(self):
+        seen = self._feed(
+            "Encoding CAD packs: 50/50 [errors=3]",
+            "Encoding CAD packs: 0/3 [errors=0]",
+            "Embedding bodies: 1/2 [00:01<00:01]",
+        )
+        self.assertEqual([s[0] for s in seen], ["embedding", "heavy", "inference"])
 
     def test_computing_embeddings_and_heavy_files_unchanged(self):
         seen = self._feed(self._BAR, "Heavy Files (1 worker): 1/3 [00:10<00:20]")

@@ -873,8 +873,12 @@ class _TqdmProgressStderr:
 
     A second ``Encoding CAD`` bar that starts after the first reached its total
     is the retry of failed files, reported as phase ``"heavy"`` like 1.1's
-    ``Heavy Files``. ``Embedding bodies`` counts inference batches, not files,
-    and is ignored.
+    ``Heavy Files``. hoops_ai 1.2 then runs inference over every file read::
+
+        Embedding bodies:  3%|#| 12/400 [...]
+
+    reported as phase ``"inference"``. Its counters are inference batches, not
+    files, so they never stand in for a file count (see jobs._on_progress).
 
     Every write is mirrored to the real stderr and then parsed, so the server log
     is unchanged and the job record gains live counters. Ported from
@@ -912,12 +916,17 @@ class _TqdmProgressStderr:
             pass
         try:
             if s and (
-                "Computing embeddings" in s or "Heavy Files" in s or "Encoding CAD" in s
+                "Computing embeddings" in s
+                or "Heavy Files" in s
+                or "Encoding CAD" in s
+                or "Embedding bodies" in s
             ):
                 m = self._re_frac.search(s)
                 if m:
                     done, total = int(m.group(1)), int(m.group(2))
-                    if "Encoding CAD" in s:
+                    if "Embedding bodies" in s:
+                        phase = "inference"
+                    elif "Encoding CAD" in s:
                         # A bar that starts once the first reached its total
                         # is the retry pass (as in hoops_ai_native_bridge).
                         if (
