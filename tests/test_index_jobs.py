@@ -954,6 +954,47 @@ class TestProgressShim(unittest.TestCase):
                 with core.capture_embed_progress(lambda *a: None) as live:
                     self.assertFalse(live)
 
+    # hoops_ai 1.2 bars, fed straight into the shim with a fake report.
+    def _feed(self, *lines):
+        seen = []
+        shim = core._TqdmProgressStderr(None, lambda *a: seen.append(a))
+        for line in lines:
+            shim.write(line)
+        return seen
+
+    def test_both_encoding_cad_labels_report_embedding(self):
+        for label in ("Encoding CAD packs", "Encoding CAD data"):
+            with self.subTest(label=label):
+                seen = self._feed(f"{label}:  20%|##| 10/50 [00:10<00:40, pool=4, errors=1, heavy=0]")
+                self.assertEqual(seen, [("embedding", 10, 50, 1, 0)])
+
+    def test_a_second_encoding_cad_bar_after_completion_is_heavy(self):
+        seen = self._feed(
+            "Encoding CAD packs:  50%|#| 25/50 [pool=4, errors=0, heavy=0]",
+            "Encoding CAD packs: 100%|##| 50/50 [pool=4, errors=3, heavy=0]",
+            "Encoding CAD packs:   0%|| 0/3 [pool=1, errors=0, heavy=0]",
+            "Encoding CAD packs:  33%|#| 1/3 [pool=1, errors=0, heavy=0]",
+        )
+        self.assertEqual(
+            [s[:3] for s in seen],
+            [("embedding", 25, 50), ("embedding", 50, 50), ("heavy", 0, 3), ("heavy", 1, 3)],
+        )
+
+    def test_retry_state_starts_fresh_for_every_run(self):
+        first = self._feed(
+            "Encoding CAD data: 50/50 [errors=0]", "Encoding CAD data: 0/2 [errors=0]"
+        )
+        self.assertEqual(first[-1][0], "heavy")
+        self.assertEqual(self._feed("Encoding CAD data: 0/2 [errors=0]")[0][0], "embedding")
+
+    def test_embedding_bodies_is_ignored(self):
+        self.assertEqual(self._feed("Embedding bodies: 100%|##| 2/2 [00:01<00:00]"), [])
+
+    def test_computing_embeddings_and_heavy_files_unchanged(self):
+        seen = self._feed(self._BAR, "Heavy Files (1 worker): 1/3 [00:10<00:20]")
+        self.assertEqual(seen[0], ("embedding", 28, 40, 18, 2))
+        self.assertEqual(seen[1][:3], ("heavy", 1, 3))
+
 
 class TestWorkerSizing(unittest.TestCase):
     _VARS = (

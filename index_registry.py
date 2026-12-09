@@ -862,9 +862,19 @@ class _TqdmProgressStderr:
     """``sys.stderr`` replacement that parses hoops_ai's tqdm bar.
 
     ``embed_shape_batch`` renders a tqdm bar on stderr that already carries
-    everything a caller needs::
+    everything a caller needs. hoops_ai 1.1 (and 1.2 with a single worker)::
 
         Computing embeddings:  70%|####| 28/40 [01:06<00:22, 1.84s/it, pool=1, errors=18, heavy=0]
+        Heavy Files: 3/5 [...]
+
+    hoops_ai 1.2 with parallel workers (Windows says ``packs``, Linux ``data``)::
+
+        Encoding CAD packs: 100%|####| 50/50 [..., pool=1, errors=0, heavy=0]
+
+    A second ``Encoding CAD`` bar that starts after the first reached its total
+    is the retry of failed files, reported as phase ``"heavy"`` like 1.1's
+    ``Heavy Files``. ``Embedding bodies`` counts inference batches, not files,
+    and is ignored.
 
     Every write is mirrored to the real stderr and then parsed, so the server log
     is unchanged and the job record gains live counters. Ported from
@@ -885,6 +895,11 @@ class _TqdmProgressStderr:
         self._real = real
         self._report = report
         self._last: Optional[tuple] = None
+        # 'Encoding CAD' first-bar state. A new shim is built for every
+        # capture_embed_progress() block, i.e. every embed_shape_batch call.
+        self._pack_done = 0
+        self._pack_total: Optional[int] = None
+        self._pack_retry = False
 
     def write(self, s: str) -> int:
         try:
@@ -896,11 +911,27 @@ class _TqdmProgressStderr:
             # raising out of arbitrary library code that is only logging.
             pass
         try:
-            if s and ("Computing embeddings" in s or "Heavy Files" in s):
-                phase = "heavy" if "Heavy Files" in s else "embedding"
+            if s and (
+                "Computing embeddings" in s or "Heavy Files" in s or "Encoding CAD" in s
+            ):
                 m = self._re_frac.search(s)
                 if m:
                     done, total = int(m.group(1)), int(m.group(2))
+                    if "Encoding CAD" in s:
+                        # A bar that starts once the first reached its total
+                        # is the retry pass (as in hoops_ai_native_bridge).
+                        if (
+                            not self._pack_retry
+                            and self._pack_total is not None
+                            and self._pack_done >= self._pack_total
+                            and (done < total or total != self._pack_total)
+                        ):
+                            self._pack_retry = True
+                        if not self._pack_retry:
+                            self._pack_done, self._pack_total = done, total
+                        phase = "heavy" if self._pack_retry else "embedding"
+                    else:
+                        phase = "heavy" if "Heavy Files" in s else "embedding"
                     me = self._re_err.search(s)
                     mh = self._re_heavy.search(s)
                     key = (
@@ -1204,7 +1235,9 @@ def _embed_bodies_for_index(
             # show_progress is deliberately left False. The bridge sets it True
             # to make the bar appear, but measured here on hoops_ai 1.1.0 the
             # parallel executor draws "Computing embeddings: 0/40 ..." on stderr
-            # even with it False, so turning it on risks a second, outer bar
+            # even with it False (hoops_ai 1.2 draws "Encoding CAD packs/data:
+            # 0/40 ..." in parallel and still "Computing embeddings" with one
+            # worker), so turning it on risks a second, outer bar
             # whose counters would interleave with the one we parse. If a future
             # SDK stops drawing it, progress simply stops advancing -- the run
             # itself is unaffected.
