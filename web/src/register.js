@@ -588,16 +588,26 @@ export function createRegister({ getIndexName, onJobComplete }) {
     // the indeterminate stripe so this stretch does not look frozen.
     const started = total > 0;
     const retrying = p.phase === 'retry';
+    // hoops_ai 1.2's "heavy" phase retries the files of failed packs one by
+    // one; its bar counts against phase_total (those files), not the job's
+    // total. The bar shows the files settled so far -- everything outside the
+    // retry set plus the retried ones -- so it does not drop back to done/total.
+    const phaseTotal = p.phase_total || 0;
+    const heavy = !retrying && p.phase === 'heavy' && phaseTotal > 0;
+    let fraction = started ? clamp01(done / total) : 0;
+    if (started && heavy) fraction = clamp01((total - phaseTotal + done) / total);
     // Pass 1 is complete by definition once Pass 2 runs, and the counters
     // restart at the retry set; holding the bar full keeps it from sliding back.
     const overall = retrying
       ? embedBase + embedSpan
-      : embedBase + (started ? clamp01(done / total) * embedSpan : 0);
+      : embedBase + fraction * embedSpan;
     const indeterminate = !started && !TERMINAL.has(job.status);
     const bits = [
       `${job.status}`,
       retrying ? `Pass 2: retrying ${total} timed-out file(s)` : `phase: ${p.phase || '-'}`,
-      `${done} / ${total}`,
+      heavy
+        ? `${done} / ${phaseTotal} (retrying files from failed packs)`
+        : `${done} / ${total}`,
     ];
     if (p.errors) bits.push(`${p.errors} error(s)`);
     if (p.heavy) bits.push(`${p.heavy} heavy`);

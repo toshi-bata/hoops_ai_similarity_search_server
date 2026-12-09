@@ -1298,7 +1298,9 @@ everything with many `workers` and a short `time_limit`, then resubmit the
 failures whose `retryable` is true as a second job with few `workers` and a long
 `time_limit`. During the second pass `progress.phase` is `retry`,
 `progress.current_pass` is `2`, and `done` / `total` count only the files being
-retried. Non-retryable failures are
+retried. `progress.phase_total` is the SDK progress bar's own total: in HOOPS AI
+1.2's `heavy` phase, which retries the files of failed packs one by one, `done`
+counts against it (the files being retried) rather than against `total`. Non-retryable failures are
 deterministic CAD errors that will never succeed, however long the budget.
 Cancellation takes effect **before** each pass starts, not during one, so split a
 large corpus into several jobs to keep cancellation and commit granularity under

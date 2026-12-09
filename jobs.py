@@ -410,16 +410,18 @@ def run_index_add_job(
     t0 = time.perf_counter()
 
     # Live counters parsed from the SDK's own progress bar, so a client polling
-    # the job sees it advance instead of 0/N until the batch ends. The bar's own
-    # total is ignored: progress.total is the number of files this job submitted,
-    # which is the number the client asked about.
+    # the job sees it advance instead of 0/N until the batch ends. progress.total
+    # stays the number of files this job submitted, which is the number the
+    # client asked about; the bar's own total goes to progress.phase_total. They
+    # differ in hoops_ai 1.2's "heavy" phase, whose bar counts only the files of
+    # the failed packs being retried one by one (e.g. 1464 of 10250).
     seen_phase = {"value": "embedding"}
     current_pass = {"value": 1}
 
     def _on_progress(
-        phase: str, done: int, _bar_total: int, err_count: int, heavy: int
+        phase: str, done: int, bar_total: int, err_count: int, heavy: int
     ) -> None:
-        fields: dict[str, Any] = {"done": int(done)}
+        fields: dict[str, Any] = {"done": int(done), "phase_total": int(bar_total)}
         if err_count >= 0:
             fields["errors"] = int(err_count)
         if heavy >= 0:
@@ -524,7 +526,10 @@ def run_index_add_job(
         )
         current_pass["value"] = 2
         ctx.set_total(len(retry_ids))
-        ctx.set_progress(**{"pass": 2, "phase": "retry", "done": 0, "errors": 0, "heavy": 0})
+        ctx.set_progress(**{
+            "pass": 2, "phase": "retry", "done": 0, "errors": 0, "heavy": 0,
+            "phase_total": 0,
+        })
         t1 = time.perf_counter()
         result2: dict[str, Any] = {}
         pass_error: Optional[str] = None

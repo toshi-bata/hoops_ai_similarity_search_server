@@ -541,7 +541,7 @@ class TestLiveProgress(TestRunIndexAddJob):
         ctx = _FakeCtx()
         ctx.on_progress = lambda **f: seen.append(dict(f))
         core.run_index_add_job(ctx, "idx", ["0", "1"])
-        self.assertIn({"done": 1, "errors": 0, "heavy": 0}, seen)
+        self.assertIn({"done": 1, "phase_total": 2, "errors": 0, "heavy": 0}, seen)
 
     def test_the_final_count_is_absolute_not_incremental(self):
         # The live callback already moved done/errors; the closing update must
@@ -567,6 +567,25 @@ class TestLiveProgress(TestRunIndexAddJob):
         ctx = _FakeCtx()
         core.run_index_add_job(ctx, "idx", ["0", "1"])
         self.assertEqual(ctx.total, 2)
+
+    def test_the_heavy_bar_total_is_kept_as_phase_total(self):
+        # hoops_ai 1.2: the retry of failed packs counts only those files.
+        seen = []
+        self._fake(progress=[("embedding", 4, 4, 1, 0), ("heavy", 1, 3, 1, 0)])
+        ctx = _FakeCtx()
+        ctx.on_progress = lambda **f: seen.append(dict(f))
+        core.run_index_add_job(ctx, "idx", ["0", "1", "2", "3"])
+        heavy = [f for f in seen if f.get("phase") == "heavy"]
+        self.assertEqual((heavy[0]["done"], heavy[0]["phase_total"]), (1, 3))
+        self.assertEqual(ctx.total, 4)
+
+    def test_phase_total_is_published_on_the_job_progress(self):
+        from routers import index_jobs
+
+        record = {"job_id": "j", "progress": {"phase": "heavy", "done": 1, "total": 4}}
+        self.assertEqual(index_jobs._public_job(record).progress.phase_total, 0)
+        record["progress"]["phase_total"] = 3
+        self.assertEqual(index_jobs._public_job(record).progress.phase_total, 3)
 
 
 class TestSecondPass(unittest.TestCase):

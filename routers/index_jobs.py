@@ -112,13 +112,17 @@ class JobProgress(BaseModel):
     # through its single-worker RAM fallback, "retry" during the optional
     # second pass, then "done". done/errors/heavy advance live: they are parsed
     # from the SDK's own progress bar. During the second pass, total and done
-    # count only the files being retried.
+    # count only the files being retried. total is always a file count for the
+    # current pass; phase_total is the SDK bar's own total for the current
+    # phase (0 until a bar is seen). In the "heavy" phase it is the number of
+    # files being retried one by one, which done counts against.
     phase: str
     done: int
     total: int
     errors: int
     heavy: int = 0
     current_pass: int = 1
+    phase_total: int = 0
 
 
 class JobAcceptedResponse(BaseModel):
@@ -178,6 +182,7 @@ def _public_job(record: dict) -> JobStatusResponse:
             errors=int(progress.get("errors", 0)),
             heavy=int(progress.get("heavy", 0)),
             current_pass=int(progress.get("pass", 1)),
+            phase_total=int(progress.get("phase_total") or 0),
         ),
         summary=record.get("summary") or {},
         errors=record.get("errors") or [],
