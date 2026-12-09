@@ -1313,7 +1313,7 @@ curl -X POST "http://127.0.0.1:8000/similarity/index/my-parts/jobs/add" \
 |---|---|---|
 | `uploads/` | CAD ストア — 登録された全ファイルの唯一のコピー。`file_id` をキーとします。 | しない。 |
 | `indexes/` | 名前付き FAISS インデックスと、部品ごとの `thumbnails/` / `scs/` アセット、`tags.json`。 | しない（部品ごとのアセットはその部品とともに削除されます）。 |
-| `embeddings_cache/` | キャッシュされた埋め込み。 | TTL で掃引（`HOOPS_AI_EMBEDDINGS_CACHE_TTL_DAYS`、既定は永久保持）。 |
+| `embeddings_cache/` | キャッシュされた埋め込み。キャッシュのキー（メモリ・ディスクとも）には、読み込んだチェックポイントの SHA-256 の先頭 16 桁と HOOPS AI のバージョンが入るため、どちらかを切り替えると古いベクトルは使われず再計算されます。 | TTL で掃引（`HOOPS_AI_EMBEDDINGS_CACHE_TTL_DAYS`、既定は永久保持）。旧形式のキーのファイルもこの掃引で消えます。 |
 | `out/` | 一時的な結果画像と形状マップ。 | TTL で掃引（`HOOPS_AI_OUT_TTL_HOURS`、既定 24 時間）。 |
 | `jobs/` | 登録ジョブのレコード。 | `HOOPS_AI_JOB_TTL_DAYS` / `HOOPS_AI_JOB_MAX_RECORDS` で制限。 |
 | `models/` | 埋め込みチェックポイント。運用者が自分の `*.ckpt` を置く場所です。`<APP_ROOT>/models/` に同梱された既定より先に検索され、それを隠します（[カスタム (fine-tuned) モデル](#カスタム-fine-tuned-モデル) を参照）。 | しない（サーバーは読み取るだけです）。 |

@@ -1328,7 +1328,7 @@ the retry-pass values, so the second pass is one click rather than a lookup.
 |---|---|---|
 | `uploads/` | The CAD store — the only copy of every registered file, keyed by `file_id`. | Never. |
 | `indexes/` | Named FAISS indexes plus per-part `thumbnails/` and `scs/` assets, and `tags.json`. | Never (per-part assets are removed with their part). |
-| `embeddings_cache/` | Cached embeddings. | Swept by TTL (`HOOPS_AI_EMBEDDINGS_CACHE_TTL_DAYS`, default keep forever). |
+| `embeddings_cache/` | Cached embeddings. The cache key (memory and disk) includes the first 16 hex digits of the loaded checkpoint's SHA-256 and the HOOPS AI version, so switching either recomputes instead of reusing old vectors. | Swept by TTL (`HOOPS_AI_EMBEDDINGS_CACHE_TTL_DAYS`, default keep forever); files under the old key format are left for this sweep. |
 | `out/` | Transient result images and shape maps. | Swept by TTL (`HOOPS_AI_OUT_TTL_HOURS`, default 24 h). |
 | `jobs/` | Registration job records. | Bounded by `HOOPS_AI_JOB_TTL_DAYS` / `HOOPS_AI_JOB_MAX_RECORDS`. |
 | `models/` | Embedding checkpoints. This is where an operator drops their own `*.ckpt`; it is searched before the default bundled in `<APP_ROOT>/models/` and shadows it (see [Custom (fine-tuned) models](#custom-fine-tuned-models)). | Never (the server only reads it). |

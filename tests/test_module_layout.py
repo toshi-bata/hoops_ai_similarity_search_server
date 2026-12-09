@@ -311,6 +311,7 @@ _EMBEDDINGS_NAMES_NOT_ON_CORE = (
     "_embedding_cache_bytes",
     # (B) rebound with ``global``
     "_embedder",
+    "_embedder_ckpt_path",
 )
 
 # The rest of the embedding surface is stable -- never swapped, never rebound --

@@ -18,7 +18,8 @@ import <name>``: a ``from`` import binds the name at import time, so a test
 patching ``embeddings.<name>`` would never reach a module that imported the old
 object. These six are therefore NOT re-exported by ``core``.
 
-The encoder singleton ``_embedder`` is rebound in place via ``global``. A name
+The encoder singleton ``_embedder`` (and ``_embedder_ckpt_path``, the checkpoint
+it loaded) is rebound in place via ``global``. A name
 that is rebound must not be re-exported, or ``core.<name>`` would keep pointing
 at the stale object; ``core`` reaches it only through the functions moved here,
 so no re-export is needed.
@@ -63,6 +64,8 @@ logger = logging.getLogger(__name__)
 
 
 _embedder = None
+# Checkpoint path get_embedder() loaded; part of the embedding cache key.
+_embedder_ckpt_path: Optional[pathlib.Path] = None
 # cache_key -> embedding entry, most-recently-used last. Backed by a disk cache
 # (EMBEDDINGS_CACHE_DIR), so an evicted entry is reloaded, not recomputed.
 # Bounded by MEMORY via HOOPS_AI_EMBED_CACHE_MAX_MB, tracked in
@@ -379,8 +382,9 @@ def ckpt_sha256(path: pathlib.Path) -> str:
     """Return the SHA-256 of the checkpoint at *path*, cached per resolved path.
 
     Hashing a multi-GB checkpoint takes a few seconds, so the digest is computed
-    at most once per process per file. It is only ever computed while an index is
-    written -- never on search and never at startup.
+    at most once per process per file. It is computed while an index is written
+    and on the first ``compute_embedding`` call (its cache key carries the
+    digest) -- never at startup.
     """
     key = str(path)
     cached = _ckpt_sha256_cache.get(key)
@@ -421,7 +425,7 @@ def get_embedder():
 
     Idempotent: the model registration is guarded so it is never performed twice.
     """
-    global _embedder
+    global _embedder, _embedder_ckpt_path
 
     if _embedder is not None:
         return _embedder
@@ -431,6 +435,7 @@ def get_embedder():
     config.load_env_file()
 
     trained_model = resolve_checkpoint_path()
+    _embedder_ckpt_path = trained_model
 
     try:
         HOOPSEmbeddings.register_model(
@@ -504,6 +509,27 @@ def clear_embedding_memory_cache() -> None:
         _embedding_cache_bytes = 0
 
 
+def _fs_safe(text: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in text)
+
+
+def embedding_cache_key(file_id: str, ckpt_digest: str, sdk_version: str) -> str:
+    """Return the memory/disk cache key for *file_id*'s embedding.
+
+    The key carries the first 16 hex digits of the checkpoint SHA-256 and the
+    HOOPS AI version, so switching either never serves a vector computed by
+    another model. Characters unsafe in a file name are replaced with ``_``.
+    """
+    return _fs_safe(f"{ckpt_digest[:16]}__hoopsai{sdk_version}__{file_id}")
+
+
+def _current_embedding_cache_key(file_id: str) -> str:
+    # Same checkpoint get_embedder() loaded; resolve it only if the embedder
+    # was not built here (e.g. a stubbed get_embedder).
+    ckpt_path = _embedder_ckpt_path or resolve_checkpoint_path()
+    return embedding_cache_key(file_id, ckpt_sha256(ckpt_path), hoops_ai_sdk_version())
+
+
 def compute_embedding(file_id: str) -> dict[str, Any]:
     """Compute (or retrieve from cache) the shape embedding for a CAD file.
 
@@ -524,9 +550,11 @@ def compute_embedding(file_id: str) -> dict[str, Any]:
         or "hoops_embeddings_model"
     )
 
-    # Build a filesystem-safe cache key that includes the model name.
-    safe_model = "".join(c if c.isalnum() or c in "-_." else "_" for c in model_name)
-    cache_key = f"{safe_model}__{file_id}"
+    # model_name is display-only: it is constant for every checkpoint, so the
+    # cache key uses the checkpoint digest and SDK version instead. Files under
+    # the old "<model_name>__<file_id>" key are neither read nor deleted; the
+    # TTL sweep removes them.
+    cache_key = _current_embedding_cache_key(file_id)
 
     # 1. Memory cache (fastest)
     entry = _embedding_cache_get(cache_key)
