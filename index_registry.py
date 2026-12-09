@@ -360,9 +360,12 @@ def _embed_error_detail(
     """Best-effort failure reason for *fid* from ``batch.metadata['errors']``.
 
     Observed on hoops_ai 1.1.0: a list of plain strings shaped like
-    ``"Failed to compute embedding for <abs path>: <reason>"``. Other shapes
-    (list of dicts, dict keyed by path) are still handled defensively because
-    the contract is not documented. Always returns a non-empty string.
+    ``"Failed to compute embedding for <abs path>: <reason>"``. The hoops_ai
+    1.2 shape has not been observed; it is read the same way, and the reason
+    falls back to error_summary.json (both versions) when nothing matches.
+    Other shapes (list of dicts, dict keyed by path) are still handled
+    defensively because the contract is not documented. Always returns a
+    non-empty string.
 
     Matching is path-first and filename matching is boundary-aware, so a file
     named ``0.stp`` never picks up the error belonging to ``100.stp``. Matched
@@ -749,8 +752,10 @@ def read_error_summary_reasons(
 
     This is the same source ``hoops_ai_qt_sandbox`` reads
     (``readErrorSummaryReasons`` in SimilarityIndexPanel.cpp): a JSON array of
-    ``{"item_index", "item", "error"}`` objects where ``item`` is the absolute
-    input path. Only the first line of ``error`` is kept.
+    ``{"item_index", "item", "error"}`` objects. ``item`` is the absolute input
+    path in hoops_ai 1.1 and ``{"cad_paths": [<absolute path>, ...]}`` in
+    hoops_ai 1.2, where a failed item is a pack of files; every path of a pack
+    gets that entry's reason. Only the first line of ``error`` is kept.
 
     It is needed because ``batch.metadata['errors']`` is not always attributable.
     Measured on hoops_ai 1.1.0: a parallel run that times out reports bare reason
@@ -805,10 +810,19 @@ def read_error_summary_reasons(
             if not isinstance(entry, dict):
                 continue
             item = entry.get("item")
-            if not item:
+            if isinstance(item, dict):
+                paths = item.get("cad_paths")
+                if not isinstance(paths, list):
+                    continue
+            elif item:
+                paths = [item]
+            else:
                 continue
             reason = str(entry.get("error") or "").splitlines()
-            reasons[_norm_path_key(str(item))] = reason[0].strip() if reason else ""
+            text = reason[0].strip() if reason else ""
+            for p in paths:
+                if p:
+                    reasons[_norm_path_key(str(p))] = text
         return reasons
     return {}
 
@@ -1316,11 +1330,13 @@ def _embed_bodies_for_index(
         # A later phase routes retries on the reason text (e.g. "Timeout"), so a
         # silent fallback to the generic message must never go unnoticed. Warn
         # at most once per batch when the metadata stops matching the observed
-        # contract (list[str] as of hoops_ai 1.1.0).
+        # contract: list[str] on hoops_ai 1.1. The hoops_ai 1.2 shape has not
+        # been observed yet, so 1.2 is held to the same expectation.
         if embed_errors is not None and not isinstance(embed_errors, list):
             logger.warning(
                 "index '%s': batch metadata['errors'] has unexpected type %s "
-                "(expected list[str]); embedding failure reasons may be unreliable",
+                "(expected list[str], as observed on hoops_ai 1.1; the 1.2 shape "
+                "is unconfirmed); embedding failure reasons may be unreliable",
                 index_name,
                 type(embed_errors).__name__,
             )

@@ -885,6 +885,37 @@ class TestArtefactReaders(unittest.TestCase):
         self.assertEqual(reasons[core._norm_path_key("C:/cad/a.stp")], "Timeout (CUMULATIVE)")
         self.assertEqual(reasons[core._norm_path_key("C:/cad/b.stp")], "NoRootInModel")
 
+    def test_error_summary_1_2_maps_every_path_of_a_pack_to_its_reason(self):
+        # hoops_ai 1.2: "item" is {"cad_paths": [...]} (one failed pack).
+        self._write_summary(
+            [
+                {
+                    "item_index": 67,
+                    "item": {"cad_paths": ["C:\\cad\\a.stp", "C:\\cad\\b.stp"]},
+                    "error": "Timeout (CUMULATIVE): item exceeded time_limit_s=120.0s\nTraceback",
+                },
+                {"item_index": 68, "item": {"cad_paths": []}, "error": "empty pack"},
+                {"item_index": 69, "item": {"other": "x"}, "error": "no paths"},
+            ]
+        )
+        reasons = core.read_error_summary_reasons(self.dir, newer_than=0)
+        want = "Timeout (CUMULATIVE): item exceeded time_limit_s=120.0s"
+        self.assertEqual(
+            reasons,
+            {core._norm_path_key("C:/cad/a.stp"): want, core._norm_path_key("C:/cad/b.stp"): want},
+        )
+
+    def test_error_summary_mixes_1_1_and_1_2_items(self):
+        self._write_summary(
+            [
+                {"item": "C:/cad/a.stp", "error": "NoRootInModel"},
+                {"item": {"cad_paths": ["C:/cad/b.stp"]}, "error": "Timeout (CUMULATIVE)"},
+            ]
+        )
+        reasons = core.read_error_summary_reasons(self.dir, newer_than=0)
+        self.assertEqual(reasons[core._norm_path_key("C:/cad/a.stp")], "NoRootInModel")
+        self.assertEqual(reasons[core._norm_path_key("C:/cad/b.stp")], "Timeout (CUMULATIVE)")
+
     def test_error_summary_matches_across_slash_direction_and_case(self):
         # The SDK writes its own spelling of the path; ours comes from pathlib.
         self._write_summary([{"item": "C:\\CAD\\A.stp", "error": "boom"}])
