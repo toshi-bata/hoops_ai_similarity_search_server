@@ -478,7 +478,7 @@ python main.py --port 8000
 `@ts3d-hoops/web-viewer-components` が UI 要素（`<hoops-web-viewer>` 要素とその周りの
 ツールバー）を、`@ts3d-hoops/web-viewer` がクライアントから呼ぶビューア API を、
 `@ts3d-hoops/sc-engine` がグラフィックスエンジンを提供します。3つとも、サーバー上で
-オーサリングされる SCS に合わせて `2026.2.0` に固定されています。
+オーサリングされる SCS に合わせて `2026.9.0` に固定されています。
 
 **SDK のファイルは手作業ではなく npm 経由で入ります。** HOOPS Visualize Web の
 デプロイでは従来、`hoops-web-viewer.mjs` と `engine.esm.wasm` を SDK のインストール
@@ -512,17 +512,18 @@ python main.py --port 8000
 ### バージョン固定 (3 コンポーネントを同期)
 
 3つの別個の HOOPS コンポーネントは、同じ StreamCache（SCS）データをやり取りするため、
-**同じバージョン**（現在は `2026.2.0`）に揃えておく必要があります。
+**同じバージョン**に揃えておく必要があります。現在は 3 つとも `2026.9.0`（HOOPS AI 1.2
+に対応するリリース）に揃えています。
 
-- **HOOPS AI**。サーバー上で部品ごとの SCS をオーサリングします。エクスポートは
+- **HOOPS AI**（1.2）。サーバー上で部品ごとの SCS をオーサリングします。エクスポートは
   その CAD アクセス層（`viewer.py` から呼び出す
   `hoops_ai.cadaccess.HOOPSTools.exportStreamCache()`）を通して行われます。
   その層が内部で何を使っているかは SDK の中であり、このリポジトリからは確認できません。
-- **libsc**。`HOOPS_Visualize_Web_2026.2.0` SDK から `tools/scs_points` に静的
+- **libsc**。`HOOPS_Visualize_Web_2026.9.0` SDK から `tools/scs_points` に静的
   リンクされ、Shape Map 点群の SCS を書き込みます。これは上の部品ごとの
   エクスポートとは別の経路です。
-- ブラウザビューア。`web/package.json` / `web/package-lock.json` で固定された
-  `@ts3d-hoops/*` npm パッケージで、クライアント側で SCS を読み込みます。
+- ブラウザビューア。`web/package.json` / `web/package-lock.json` で `2026.9.0` に
+  固定された `@ts3d-hoops/*` npm パッケージで、クライアント側で SCS を読み込みます。
 
 前の2つが SCS を書き込み、3番目がそれを読み込みます。この関係はコードには
 現れないため、バージョンの不一致は目立って失敗せず — モデルを読み込めないビューアと

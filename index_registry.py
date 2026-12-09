@@ -974,6 +974,113 @@ def capture_embed_progress(report: Optional[Any]):
         _PROGRESS_STDERR_LOCK.release()
 
 
+_BODY_INFO_EMPTY: dict[str, Any] = {
+    "png_path": None,
+    "kind": None,
+    "oriented_bounding_box": None,
+    "body_index": None,
+}
+
+
+def _obb_jsonable(value: Any) -> Any:
+    """Turn a numpy OBB (hoops_ai 1.2: float32 array) into a plain JSON list.
+
+    float32 components go through ``str`` so the stored JSON keeps the short
+    float32 form (``13.67``) instead of the widened float64 noise.
+    """
+    import numpy as np
+
+    if isinstance(value, (np.ndarray, np.generic)):
+        arr = np.asarray(value)
+        if arr.dtype.kind == "f" and arr.ndim == 1:
+            return [float(str(x)) for x in arr]
+        return arr.tolist()
+    return value
+
+
+def _per_row_body_info(batch: Any, index_name: str = "") -> list[dict[str, Any]]:
+    """Return one ``{png_path, kind, oriented_bounding_box, body_index}`` per row.
+
+    hoops_ai 1.2 carries per-body data in ``batch.bodies`` (one BodyRecord per
+    row of ``values``, same order); hoops_ai 1.1 put it in ``batch.metadata``
+    as ``png_paths`` / ``kind`` / ``oriented_bounding_box``, each either a
+    per-row list or a dict keyed by the row id. Missing values are ``None``.
+    An unexpected shape logs one warning and yields no info, so registration
+    still proceeds (just without thumbnails / scs / obb / SDK kind).
+    """
+    import numpy as np
+
+    ids = list(getattr(batch, "ids", None) or [])
+    values = getattr(batch, "values", None)
+    try:
+        n_rows = int(np.asarray(values).shape[0]) if values is not None else len(ids)
+    except Exception:
+        n_rows = len(ids)
+    if n_rows == 0 and ids:
+        n_rows = len(ids)
+    empty = [dict(_BODY_INFO_EMPTY) for _ in range(n_rows)]
+
+    bodies = getattr(batch, "bodies", None)
+    if bodies is not None:
+        try:
+            bodies = list(bodies)
+        except TypeError:
+            bodies = None
+        if bodies is None or len(bodies) != n_rows:
+            logger.warning(
+                "index '%s': batch.bodies has %s entries for %d row(s); "
+                "per-body thumbnail/scs/obb/kind are skipped for this batch",
+                index_name,
+                "?" if bodies is None else len(bodies),
+                n_rows,
+            )
+            return empty
+        out: list[dict[str, Any]] = []
+        for rec in bodies:
+            info = dict(_BODY_INFO_EMPTY)
+            for key in info:
+                info[key] = (
+                    rec.get(key) if isinstance(rec, dict) else getattr(rec, key, None)
+                )
+            info["oriented_bounding_box"] = _obb_jsonable(info["oriented_bounding_box"])
+            out.append(info)
+        return out
+
+    meta = getattr(batch, "metadata", None) or {}
+    if not hasattr(meta, "get"):
+        logger.warning(
+            "index '%s': batch.metadata has unexpected type %s; "
+            "per-body thumbnail/scs/obb/kind are skipped for this batch",
+            index_name,
+            type(meta).__name__,
+        )
+        return empty
+    sources = {
+        "png_path": meta.get("png_paths"),
+        "kind": meta.get("kind"),
+        "oriented_bounding_box": meta.get("oriented_bounding_box"),
+    }
+    out = empty
+    for key, src in sources.items():
+        if src is None:
+            continue
+        if not isinstance(src, (dict, list, tuple)):
+            logger.warning(
+                "index '%s': batch.metadata[%r] has unexpected type %s; "
+                "per-body thumbnail/scs/obb/kind are skipped for this batch",
+                index_name,
+                "png_paths" if key == "png_path" else key,
+                type(src).__name__,
+            )
+            return [dict(_BODY_INFO_EMPTY) for _ in range(n_rows)]
+        for i in range(n_rows):
+            if isinstance(src, dict):
+                out[i][key] = src.get(ids[i]) if i < len(ids) else None
+            elif i < len(src):
+                out[i][key] = src[i]
+    return out
+
+
 def _embed_bodies_for_index(
     file_ids: list[str],
     index_name: str,
@@ -1109,9 +1216,10 @@ def _embed_bodies_for_index(
         if values.ndim == 1 and values.size:
             values = values.reshape(1, -1)
         meta = getattr(batch, "metadata", None) or {}
-        png_paths = meta.get("png_paths") if hasattr(meta, "get") else None
-        kinds = meta.get("kind") if hasattr(meta, "get") else None
-        obbs = meta.get("oriented_bounding_box") if hasattr(meta, "get") else None
+        body_info = _per_row_body_info(batch, index_name)
+
+        def _row_info(i: int) -> dict[str, Any]:
+            return body_info[i] if i < len(body_info) else _BODY_INFO_EMPTY
 
         # Group row indices by file_id, preserving first-seen order.
         rows_by_fid: "OrderedDict[str, list[int]]" = OrderedDict()
@@ -1239,23 +1347,23 @@ def _embed_bodies_for_index(
             failed_count,
         )
 
-        # Relocate PNG + SCS once per file (png_paths repeats per body row).
+        # Relocate PNG + SCS once per file (the png path repeats per body row).
         thumb_dir = _index_thumbnails_dir(index_name)
         scs_dir = _index_scs_dir(index_name)
         thumbnail_rel: dict[str, str] = {}
         scs_rel: dict[str, str] = {}
         for fid, row_idx in rows_by_fid.items():
             src_png = None
-            if png_paths:
-                for i in row_idx:
-                    if i < len(png_paths) and png_paths[i]:
-                        p = pathlib.Path(png_paths[i])
-                        # embed_shape_batch returns paths relative to images_out_dir.
-                        if not p.is_absolute():
-                            p = tmp_images / p
-                        if p.exists():
-                            src_png = p
-                            break
+            for i in row_idx:
+                png_path = _row_info(i).get("png_path")
+                if png_path:
+                    p = pathlib.Path(str(png_path))
+                    # embed_shape_batch returns paths relative to images_out_dir.
+                    if not p.is_absolute():
+                        p = tmp_images / p
+                    if p.exists():
+                        src_png = p
+                        break
             if src_png is None:
                 continue
             try:
@@ -1278,11 +1386,10 @@ def _embed_bodies_for_index(
             "%Y-%m-%dT%H:%M:%SZ"
         )
         obb_dropped_logged = False
+        obb_files = 0
         for fid, row_idx in rows_by_fid.items():
             bodies = len(row_idx)
-            row_kind = None
-            if kinds and row_idx[0] < len(kinds):
-                row_kind = kinds[row_idx[0]]
+            row_kind = _row_info(row_idx[0]).get("kind")
             kind = row_kind or ("assembly" if bodies >= 2 else "part")
 
             base_meta: dict[str, Any] = {
@@ -1300,20 +1407,18 @@ def _embed_bodies_for_index(
             if fid in scs_rel:
                 base_meta["scs"] = scs_rel[fid]
 
-            # oriented_bounding_box is file-level: hoops_ai returns it as a dict
-            # keyed by the input path (== batch.ids entry), or as a per-row list.
-            # It is the same for every body row of a file, so resolve it once.
-            raw_id = ids[row_idx[0]]
-            obb_val = None
-            if isinstance(obbs, dict):
-                obb_val = obbs.get(raw_id)
-            elif isinstance(obbs, (list, tuple)) and row_idx[0] < len(obbs):
-                obb_val = obbs[row_idx[0]]
+            # The OBB is resolved once per file from its first body row and
+            # shared by every body row, as with hoops_ai 1.1 (where it came as
+            # a dict keyed by input path or a per-row list). hoops_ai 1.2
+            # reports it per body (BodyRecord, float32 half-extents); it is
+            # converted to a plain list so the stored JSON keeps the 1.1 form.
+            obb_val = _row_info(row_idx[0]).get("oriented_bounding_box")
 
             if obb_val is not None:
                 obb_str = _obb_meta_value(obb_val)
                 if obb_str is not None:
                     base_meta["obb"] = obb_str
+                    obb_files += 1
                 elif not obb_dropped_logged:
                     logger.warning(
                         "obb dropped for index '%s' (not serialisable or > 512 bytes)",
@@ -1327,6 +1432,12 @@ def _embed_bodies_for_index(
                 records.append(
                     VectorRecord(id=fid, embedding=emb_obj, metadata=dict(base_meta))
                 )
+
+        n_files = len(rows_by_fid)
+        logger.info(
+            "[EMBED] assets: thumbnails=%d/%d scs=%d/%d obb=%d/%d",
+            len(thumbnail_rel), n_files, len(scs_rel), n_files, obb_files, n_files,
+        )
     finally:
         shutil.rmtree(tmp_images, ignore_errors=True)
 

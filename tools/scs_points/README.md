@@ -61,8 +61,8 @@ No absolute SDK path is stored in the build scripts.
 
 > **Match the SDK version to the web viewer engine.** Build against the same
 > HOOPS Visualize Web version the client is pinned to (`web/package.json`:
-> `@ts3d-hoops/* = 2026.2.0`). A point-cloud SCS authored by a **newer** libsc
-> (e.g. `2026.6.0`) fails to load in the `2026.2.0` engine and the client shows
+> `@ts3d-hoops/* = 2026.9.0`). A point-cloud SCS authored by a **newer** libsc
+> fails to load in an older engine and the client shows
 > *"Failed to load the map."*
 
 ### License header
@@ -115,10 +115,14 @@ Override the SDK lib directory or library names on the command line if your SDK
 layout differs, for example
 `make SC_LIBDIR=$HVISUALIZE_WEB_INSTALL_DIR/authoring/libsc/lib/linux_x64`.
 
-> **Confirmed against HOOPS Visualize Web 2026.2.0 on Ubuntu** (the version the
-> web viewer engine is pinned to). The Linux SDK ships **static** archives
+> **Confirmed against HOOPS Visualize Web 2026.2.0 on Ubuntu; not yet checked
+> against the Linux 2026.9.0 SDK** (the version the web viewer engine is now
+> pinned to). The Linux 2026.2.0 SDK ships **static** archives
 > (`libsc.a`, `libsc_utils.a`, `libsc_utils_text.a`, `libz.a`) and has **no
 > `hps_core`** library (unlike Windows). The default `SC_LIBS` reflects this.
+> In the Windows 2026.9.0 SDK, lz4 / zstd / xxhash / minizip / lodepng /
+> libpng16 became separate libraries (`build.bat` links them); if the Linux
+> 2026.9.0 SDK splits them out the same way, add them to `SC_LIBS`.
 > The bundled set varies between SDK versions (`2026.6.0`, for example, also
 > ships `libpng16.a`/`libpng.a`, needing
 > `SC_LIBS="-lsc -lsc_utils -lsc_utils_text -lpng16 -lpng -lz -lpthread -ldl -lm"`);

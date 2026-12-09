@@ -376,6 +376,167 @@ class TestEmbedBodiesMissingFiles(unittest.TestCase):
         self.assertNotIn("format may have changed", joined)
 
 
+class TestEmbedBodiesAssetSources(unittest.TestCase):
+    """Per-body png/kind/obb from hoops_ai 1.2 ``batch.bodies`` and 1.1 metadata."""
+
+    setUp = TestEmbedBodiesMissingFiles.setUp
+    tearDown = TestEmbedBodiesMissingFiles.tearDown
+
+    def _install(self, make_batch):
+        """*make_batch(paths, images_dir)* returns the fake EmbeddingBatch.
+
+        File 0 gets two body rows, file 1 one row; each file writes
+        ``<hash>_white.png`` + ``<hash>.scs`` into images_out_dir.
+        """
+        import numpy as np
+
+        def _embed_shape_batch(paths, show_progress=False, specifications=None, **kwargs):
+            out = pathlib.Path(specifications["images_out_dir"])
+            for n in range(2):
+                (out / f"h{n}_white.png").write_bytes(b"png")
+                (out / f"h{n}.scs").write_bytes(b"scs")
+            ids = [paths[0], paths[0], paths[1]]
+            values = np.ones((3, 4), dtype=np.float32)
+            return make_batch(ids, values)
+
+        embeddings.get_embedder = lambda: SimpleNamespace(
+            model_name="fake-model", embed_shape_batch=_embed_shape_batch
+        )
+
+    @staticmethod
+    def _body(cad_file, body_index, png, kind, obb):
+        import numpy as np
+
+        rec = SimpleNamespace(
+            cad_file=cad_file,
+            body_index=body_index,
+            png_path=png,
+            kind=kind,
+            oriented_bounding_box=np.asarray(obb, dtype=np.float32),
+        )
+        rec.to_metadata = lambda: dict(vars(rec))
+        return rec
+
+    def _v12_batch(self, ids, values, bodies=None):
+        if bodies is None:
+            bodies = [
+                self._body(ids[0], 0, "h0_white.png", "assembly", [13.67, 17.74, 18.96]),
+                self._body(ids[0], 1, "h0_white.png", "assembly", [1.0, 2.0, 3.0]),
+                self._body(ids[2], 0, "h1_white.png", "part", [4.5, 5.5, 6.5]),
+            ]
+        return SimpleNamespace(
+            ids=ids,
+            values=values,
+            bodies=bodies,
+            metadata={"failed_count": 1, "total_processed": 3, "num_workers": 1, "errors": []},
+        )
+
+    def _by_fid(self, records):
+        out = {}
+        for r in records:
+            out.setdefault(r.id, []).append(r.metadata)
+        return out
+
+    def _assert_assets(self, records, kinds, obbs):
+        import json
+
+        idx = config.INDEXES_DIR / "idx"
+        by_fid = self._by_fid(records)
+        for n, fid in enumerate(self.fids[:2]):
+            for m in by_fid[fid]:
+                self.assertEqual(m["thumbnail"], f"thumbnails/{fid}.png")
+                self.assertEqual(m["scs"], f"scs/{fid}.scs")
+                self.assertEqual(m["kind"], kinds[n])
+                self.assertIsInstance(m["obb"], str)
+                self.assertEqual(json.loads(m["obb"]), obbs[n])
+            self.assertTrue((idx / "thumbnails" / f"{fid}.png").is_file())
+            self.assertTrue((idx / "scs" / f"{fid}.scs").is_file())
+
+    def test_v12_bodies_fill_thumbnail_scs_obb_kind(self):
+        self._install(self._v12_batch)
+        with self.assertLogs(index_registry.logger, level="INFO") as cm:
+            records, _errors = index_registry._embed_bodies_for_index(self.fids, "idx")
+        self.assertEqual(len(records), 3)
+        # OBB is taken from the first body row of each file, stored as the
+        # same JSON-string form _obb_meta_value produced for hoops_ai 1.1.
+        self._assert_assets(
+            records, ["assembly", "part"], [[13.67, 17.74, 18.96], [4.5, 5.5, 6.5]]
+        )
+        self.assertIn(
+            core._obb_meta_value([13.67, 17.74, 18.96]),
+            {m["obb"] for m in self._by_fid(records)[self.fids[0]]},
+        )
+        self.assertTrue(
+            any("[EMBED] assets: thumbnails=2/2 scs=2/2 obb=2/2" in m for m in cm.output),
+            cm.output,
+        )
+
+    def test_v11_metadata_still_supported(self):
+        def make(ids, values):
+            return SimpleNamespace(
+                ids=ids,
+                values=values,
+                metadata={
+                    "png_paths": ["h0_white.png", "h0_white.png", "h1_white.png"],
+                    "kind": ["assembly", "assembly", "part"],
+                    "oriented_bounding_box": {
+                        ids[0]: {"min": [0, 0, 0], "max": [1, 2, 3]},
+                        ids[2]: [7.0, 8.0, 9.0],
+                    },
+                    "failed_count": 1,
+                },
+            )
+
+        self._install(make)
+        records, _errors = index_registry._embed_bodies_for_index(self.fids, "idx")
+        self._assert_assets(
+            records,
+            ["assembly", "part"],
+            [{"min": [0, 0, 0], "max": [1, 2, 3]}, [7.0, 8.0, 9.0]],
+        )
+
+    def test_bodies_length_mismatch_warns_and_registers(self):
+        def make(ids, values):
+            batch = self._v12_batch(ids, values)
+            batch.bodies = batch.bodies[:2]
+            return batch
+
+        self._install(make)
+        with self.assertLogs(index_registry.logger, level="INFO") as cm:
+            records, _errors = index_registry._embed_bodies_for_index(self.fids, "idx")
+        self.assertEqual(len(records), 3)
+        warnings = [m for m in cm.output if m.startswith("WARNING") and "batch.bodies" in m]
+        self.assertEqual(len(warnings), 1, cm.output)
+        by_fid = self._by_fid(records)
+        for m in by_fid[self.fids[0]] + by_fid[self.fids[1]]:
+            self.assertNotIn("thumbnail", m)
+            self.assertNotIn("scs", m)
+            self.assertNotIn("obb", m)
+        # kind falls back to the body count.
+        self.assertEqual(by_fid[self.fids[0]][0]["kind"], "assembly")
+        self.assertEqual(by_fid[self.fids[1]][0]["kind"], "part")
+        self.assertTrue(
+            any("[EMBED] assets: thumbnails=0/2 scs=0/2 obb=0/2" in m for m in cm.output),
+            cm.output,
+        )
+
+    def test_multi_body_file_moves_assets_once(self):
+        self._install(self._v12_batch)
+        moves = []
+        real_move = index_registry.shutil.move
+
+        def _spy(src, dst):
+            moves.append((src, dst))
+            return real_move(src, dst)
+
+        with patch.object(index_registry.shutil, "move", side_effect=_spy):
+            index_registry._embed_bodies_for_index(self.fids, "idx")
+        dsts = [pathlib.Path(d).name for _s, d in moves]
+        self.assertEqual(dsts.count(f"{self.fids[0]}.png"), 1)
+        self.assertEqual(dsts.count(f"{self.fids[0]}.scs"), 1)
+        self.assertEqual(len(moves), 4)  # 2 files x (png + scs)
+
+
 class TestEmbedErrorDetail(unittest.TestCase):
     """Reason extraction from batch.metadata['errors'].
 

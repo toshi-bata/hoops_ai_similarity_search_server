@@ -480,7 +480,7 @@ Web-Components-based user-interface framework that comes with that SDK. In npm
 terms: `@ts3d-hoops/web-viewer-components` supplies the UI elements (the
 `<hoops-web-viewer>` element and the toolbars around it),
 `@ts3d-hoops/web-viewer` the viewer API the client scripts against, and
-`@ts3d-hoops/sc-engine` the graphics engine. All three are pinned to `2026.2.0`
+`@ts3d-hoops/sc-engine` the graphics engine. All three are pinned to `2026.9.0`
 to match the SCS authored on the server.
 
 **The SDK files arrive through npm, not by hand.** A HOOPS Visualize Web
@@ -518,17 +518,18 @@ workflow below).
 
 ### Version pinning (keep three components in lock-step)
 
-Three separate HOOPS components must stay on the **same version** (currently
-`2026.2.0`) because they exchange the same StreamCache (SCS) data:
+Three separate HOOPS components must stay on the **same version** because they
+exchange the same StreamCache (SCS) data. All three are currently aligned on
+`2026.9.0` (the release that ships with HOOPS AI 1.2):
 
-- **HOOPS AI**, which authors the per-part SCS on the server. The export runs
+- **HOOPS AI** (1.2), which authors the per-part SCS on the server. The export runs
   through its CAD access layer (`hoops_ai.cadaccess.HOOPSTools.exportStreamCache()`,
   called from `viewer.py`); what that layer uses internally is inside the SDK
   and cannot be determined from this repository.
 - **libsc**, statically linked into `tools/scs_points` from the
-  `HOOPS_Visualize_Web_2026.2.0` SDK, which writes the Shape Map point-cloud
+  `HOOPS_Visualize_Web_2026.9.0` SDK, which writes the Shape Map point-cloud
   SCS. This is a separate path from the per-part export above.
-- the browser viewer — the `@ts3d-hoops/*` npm packages pinned in
+- the browser viewer — the `@ts3d-hoops/*` npm packages pinned to `2026.9.0` in
   `web/package.json` / `web/package-lock.json`, which reads SCS in the client.
 
 The first two write SCS and the third reads it. That relationship is not

@@ -21,8 +21,14 @@
 # umap-learn, though, pulls an old numba whose window is narrower, and pip is
 # then free to resolve the conflict by moving the numpy the HOOPS AI SDK is
 # using. The floor keeps it out of that branch. 0.5.12 is the version this was
-# verified against (HOOPS AI V1.1, numpy 1.26.4). If pip reports it cannot
+# verified against (HOOPS AI 1.2, numpy 1.26.4). If pip reports it cannot
 # satisfy the floor, that is the resolver saying the two do not fit on this
 # machine: do not force it, leave the layout uninstalled.
+#
+# Pin numpy in the same command. Installing umap-learn on its own was seen to
+# pull numpy 2.x, which conflicts with hoops-ai 1.2's numpy<2:
+#
+#   <venv>\Scripts\python.exe -m pip install "numpy==1.26.4" -r requirements-umap.txt
+#
 # README's "Optional: the UMAP layout" has the full procedure.
 umap-learn>=0.5.12

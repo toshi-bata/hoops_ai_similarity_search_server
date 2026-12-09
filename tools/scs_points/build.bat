@@ -72,8 +72,13 @@ REM The trailing \\ in /Fo is deliberate: a lone backslash before the closing
 REM quote would escape it for the compiler's own command-line parser.
 REM
 REM Libraries on the /link line:
-REM   sc / sc_utils / sc_utils_text / hps_core / zlib
+REM   sc / sc_utils / sc_utils_text / hps_core
 REM                               - the libsc authoring libraries themselves
+REM   lz4 / zstd_static / xxhash / minizip / lodepng / libpng16_static / zlib
+REM                               - third-party libraries sc.lib calls into. From
+REM                                 HOOPS Visualize Web 2026.9.0 they ship as
+REM                                 separate .lib files in the same folder instead
+REM                                 of being built into sc.lib.
 REM   kernel32 ... odbccp32       - the default Windows library set. The retired
 REM                                 project's AdditionalDependencies ended with
 REM                                 %(AdditionalDependencies), which MSBuild
@@ -98,7 +103,8 @@ cl /nologo /std:c++17 /O2 /GL /EHsc /MD /W3 /bigobj /Zc:__cplusplus ^
    /Fe"..\..\bin\scs_points.exe" ^
    main.cpp ^
    /link /LTCG /LIBPATH:"%SC_ROOT%\lib\win64" ^
-   sc.lib sc_utils.lib sc_utils_text.lib hps_core.lib zlib.lib ^
+   sc.lib sc_utils.lib sc_utils_text.lib hps_core.lib ^
+   lz4.lib zstd_static.lib xxhash.lib minizip.lib lodepng.lib libpng16_static.lib zlib.lib ^
    kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib ^
    shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib
 if errorlevel 1 (
