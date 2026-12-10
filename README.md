@@ -724,6 +724,55 @@ clicking it again restores the panel at the width it had before.
 
 ---
 
+## Similarity score scale (score profiles)
+
+Checkpoints put similarity on very different scales. HOOPS AI 1.2's SIGNAL v3
+(`HOOPS_Embeddings_SIGNAL_v3.ckpt`) ranks parts at least as well as 1.1's v2
+(`..._SIGNAL-preview.ckpt`) -- on 4,572 tagged single parts of tmcad, P@10
+0.797 → 0.831 and mAP 0.559 → 0.633 -- but its scores are much lower: the
+median similarity between parts of *different* kinds is 0.497 under v2 and
+0.033 under v3. A threshold tuned for one checkpoint means something else under
+the other.
+
+The server therefore picks a **score profile** from the checkpoint it uses:
+`v3` when the checkpoint file name contains `SIGNAL_v3` (any case), `legacy`
+otherwise (v2, any other checkpoint, or none resolvable). It is chosen once per
+process and logged (`[SCORE] Score profile: ...`), and `GET /client-config`
+returns it as `score_profile` (name, label, default thresholds, and which of
+them are provisional). The API's defaults (`search-assembly` `sim_thresh`,
+`map/catalogue` `threshold`), the web client's similarity controls and the MCP
+server's results follow it. A value passed explicitly, or changed on screen, is
+always used as given.
+
+Part-to-part cosine thresholds were mapped from v2 to v3 so that both pass the
+same top share of all part pairs (same 4,572 parts); values in between are
+interpolated linearly:
+
+| v2 | 0.60 | 0.70 | 0.75 | 0.80 | 0.85 | 0.90 | 0.92 | 0.95 |
+|----|------|------|------|------|------|------|------|------|
+| v3 | 0.12 | 0.23 | 0.31 | 0.42 | 0.59 | 0.80 | 0.87 | 0.93 |
+
+Main defaults per profile:
+
+| Setting | What it compares | legacy | v3 |
+|---------|------------------|--------|----|
+| Part search Min similarity: start / floor (web) | part-to-part cosine | 0.75 / 0.60 | 0.31 / 0.12 |
+| Assembly search Min similarity: start / floor (web) | blended assembly score (matched geometry + bag of parts) | 0.75 / 0.40 | 0.31 / 0.00 (provisional) |
+| `search-assembly` `sim_thresh` | body-to-body cosine of a matched pair | 0.80 | 0.42 |
+| `map/catalogue` `threshold` (Catalogue tab) | cohesion: mean cosine of members to the group centroid | 0.95 | 0.90 (provisional) |
+
+*Provisional* means not yet measured under v3. The assembly score is not a
+cosine, so the table does not apply to it: the floor drops to 0 so nothing is
+hidden, and it starts from the part value (as hoops_ai_qt_sandbox does).
+Cohesion is roughly the square root of the group's mean pair cosine, so 0.95
+was squared, mapped and rooted again (0.899 → 0.90); a group's mean does not map
+exactly as one pair does. The Shape Map's **Outliers** slider (0.80–0.99, Off
+by default) compares the same point-to-centroid cosine but has no default to
+switch; under v3 the useful values are probably below its range, which is
+unchanged for now.
+
+---
+
 ## API Endpoints
 
 > **Interactive API reference.** While the server is running, its full,
@@ -1115,7 +1164,9 @@ POST /similarity/index/{name}/map/catalogue  -> part families cut from the Ward 
 ```
 
 Cuts the index's Ward tree into families at one cohesion: every branch is cut at
-the first node whose cohesion reaches `threshold` (default `0.95`), and a branch
+the first node whose cohesion reaches `threshold` (default from the score
+profile: `0.95` legacy, provisional `0.90` SIGNAL v3; see
+[Similarity score scale](#similarity-score-scale-score-profiles)), and a branch
 that never reaches it is returned with `reached=false` rather than dropped, so
 the part totals always cover the whole population. `k_max` (default `2048`) is
 the depth the frontier is cut from, `min_parts` drops groups smaller than it
@@ -1521,6 +1572,9 @@ Drop a single `*.ckpt` into `<DATA_ROOT>/models/` to override the bundled defaul
 in `<APP_ROOT>/models/`. When the data-root model shadows the bundled one, the
 server logs that fact. Keep exactly one `*.ckpt` per directory: two or more in
 the same directory is a deterministic startup error listing the candidates.
+The checkpoint's file name also selects the score profile (see
+[Similarity score scale](#similarity-score-scale-score-profiles)): a fine-tuned
+model gets the `legacy` defaults unless its name contains `SIGNAL_v3`.
 
 > Model/index consistency: each index records the identity of the checkpoint it
 > was built with (SHA-256, size, path, embedding dimension) in its `index.json`,
