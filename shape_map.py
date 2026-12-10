@@ -87,6 +87,7 @@ from typing import Any, Optional
 import config
 import embeddings
 import index_registry
+import score_profile
 
 # ``_env_int`` is a stdlib-only env helper in config.py; it is never swapped by a
 # test, so a plain ``from`` import is safe and lets the bare ``_env_int(...)`` call
@@ -3802,6 +3803,12 @@ def compute_index_legend_order(
 # therefore the size at which the catalogue stops depending on the depth
 # parameter -- which is the property that makes it a usable line and not an
 # arbitrary one.
+#
+# These counts were measured with the v2 (SIGNAL-preview) checkpoint. The
+# threshold a request gets by default now follows the checkpoint's score profile
+# (score_profile.py); this constant remains the legacy value and the reference
+# the cache-key rule below compares against, so a legacy-default request keeps
+# the key it always had.
 _CATALOGUE_DEFAULT_THRESHOLD = 0.95
 _CATALOGUE_DEFAULT_K_MAX = 2048
 _CATALOGUE_DEFAULT_MIN_PARTS = 1
@@ -3907,7 +3914,7 @@ def _catalogue_stats(
 
 def compute_index_catalogue(
     name: str,
-    threshold: float = _CATALOGUE_DEFAULT_THRESHOLD,
+    threshold: Optional[float] = None,
     k_max: int = _CATALOGUE_DEFAULT_K_MAX,
     kind: str = "part",
     min_parts: int = _CATALOGUE_DEFAULT_MIN_PARTS,
@@ -3929,6 +3936,11 @@ def compute_index_catalogue(
     deepest node. Every part is in exactly one group -- that is asserted, not
     assumed -- so a client can tag or highlight a group without touching a
     part twice.
+
+    *threshold* ``None`` means the current score profile's
+    ``catalogue_threshold`` (see score_profile.py): 0.95 under ``legacy``, a
+    provisional 0.90 under ``v3``. The resolved value is what the response's
+    ``threshold`` reports.
 
     Each group carries a ``kind``, which is the authoritative label and the
     one a client should read:
@@ -3984,6 +3996,8 @@ def compute_index_catalogue(
     """
     _validate_index_name(name)
     clustering = _normalize_map_clustering(clustering)
+    if threshold is None:
+        threshold = score_profile.default("catalogue_threshold")
     faiss_path = index_registry._index_faiss_path(name)
     if not faiss_path.exists():
         raise KeyError(f"Index '{name}' does not exist.")

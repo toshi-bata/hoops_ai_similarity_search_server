@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import index_registry  # noqa: E402
+import score_profile  # noqa: E402
 import shape_map  # noqa: E402
 
 # The endpoint reads nothing from the environment itself, but config helpers on
@@ -394,6 +395,22 @@ class ComputeCatalogueTests(unittest.TestCase):
             shape_map.compute_index_catalogue("tmcad", min_parts=2)
         self.assertEqual(tree.call_count, 1)
 
+    def test_omitted_threshold_follows_the_score_profile(self):
+        self.assertEqual(self._compute()["threshold"], 0.95)
+        shape_map._catalogue_results.clear()
+        with patch.object(
+            score_profile, "current_profile",
+            return_value=score_profile.profile(score_profile.PROFILE_V3),
+        ):
+            result = self._compute()
+        self.assertEqual(result["threshold"], 0.9)
+        # An explicit threshold is never replaced by the profile.
+        with patch.object(
+            score_profile, "current_profile",
+            return_value=score_profile.profile(score_profile.PROFILE_V3),
+        ):
+            self.assertEqual(self._compute(threshold=0.95)["threshold"], 0.95)
+
     def test_missing_index_raises_key_error(self):
         missing = pathlib.Path(self._tmp.name) / "nope.faiss"
         with patch.object(index_registry, "_index_faiss_path", return_value=missing):
@@ -458,7 +475,9 @@ class CatalogueEndpointTests(unittest.TestCase):
             resp = self.client.post("/similarity/index/tmcad/map/catalogue")
         self.assertEqual(resp.status_code, 200)
         kwargs = compute.call_args.kwargs
-        self.assertEqual(kwargs["threshold"], 0.95)
+        # Omitted threshold reaches the domain as None; shape_map resolves it
+        # from the checkpoint's score profile (0.95 under legacy).
+        self.assertIsNone(kwargs["threshold"])
         self.assertEqual(kwargs["k_max"], 2048)
         self.assertEqual(kwargs["kind"], "part")
         self.assertEqual(kwargs["min_parts"], 1)

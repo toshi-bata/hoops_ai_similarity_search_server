@@ -74,8 +74,30 @@ class ClientConfigTests(unittest.TestCase):
                 "warm_clusterings",
                 "default_clustering",
                 "default_ward_max",
+                "score_profile",
             },
         )
+
+    def test_score_profile_carries_name_and_defaults_only(self):
+        import score_profile
+
+        profile = self._get(None).json()["score_profile"]
+        # conftest pins the legacy profile.
+        self.assertEqual(profile["name"], "legacy")
+        self.assertEqual(
+            set(profile), {"name", "label", "defaults", "provisional"}
+        )
+        self.assertEqual(profile["defaults"]["catalogue_threshold"], 0.95)
+        with patch.object(
+            score_profile, "current_profile",
+            return_value=score_profile.profile(score_profile.PROFILE_V3),
+        ):
+            v3 = self._get(None).json()["score_profile"]
+        self.assertEqual(v3["name"], "v3")
+        self.assertEqual(v3["defaults"]["part_search_default"], 0.31)
+        self.assertIn("catalogue_threshold", v3["provisional"])
+        # No checkpoint path or file name leaks through.
+        self.assertNotIn("ckpt", repr(v3).lower())
 
 
 class DefaultClusteringTests(unittest.TestCase):

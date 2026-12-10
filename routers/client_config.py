@@ -14,10 +14,38 @@ observable from the UI's behaviour.
 from typing import Optional
 
 import core
+import score_profile
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 router = APIRouter(tags=["Client"])
+
+
+class ScoreProfileDefaults(BaseModel):
+    """Default thresholds of one score profile (see score_profile.py)."""
+
+    part_search_min: float = Field(description="Part search Min similarity floor (part-to-part cosine).")
+    part_search_default: float = Field(description="Part search Min similarity starting value.")
+    assembly_search_min: float = Field(description="Assembly search Min similarity floor (blended assembly score).")
+    assembly_search_default: float = Field(description="Assembly search Min similarity starting value.")
+    assembly_sim_thresh: float = Field(
+        description="Default sim_thresh of /search-assembly (body-to-body cosine for a matched pair)."
+    )
+    catalogue_threshold: float = Field(
+        description="Default threshold of /map/catalogue (cohesion: mean cosine to the group centroid)."
+    )
+
+
+class ScoreProfileInfo(BaseModel):
+    """The score profile chosen from the checkpoint in use."""
+
+    name: str = Field(description="'v3' (checkpoint name contains SIGNAL_v3) or 'legacy'.")
+    label: str = Field(description="Human-readable profile name.")
+    defaults: ScoreProfileDefaults
+    provisional: list[str] = Field(
+        default_factory=list,
+        description="Keys of defaults that have not been measured for this profile yet.",
+    )
 
 
 class ClientConfigResponse(BaseModel):
@@ -89,6 +117,19 @@ class ClientConfigResponse(BaseModel):
         ),
     )
 
+    score_profile: Optional[ScoreProfileInfo] = Field(
+        default=None,
+        description=(
+            "The score profile of the embedding checkpoint in use and its "
+            "default thresholds. Checkpoints score on different scales (SIGNAL "
+            "v3 far lower than v2), so the client starts its similarity "
+            "controls from these instead of built-in numbers; a value the user "
+            "sets still wins. Carries the profile name and numbers only -- no "
+            "checkpoint path or file name -- as required by this module's "
+            "header."
+        ),
+    )
+
 
 @router.get("/client-config", response_model=ClientConfigResponse)
 def get_client_config():
@@ -103,6 +144,7 @@ def get_client_config():
         warm_clusterings=warm,
         default_clustering=warm[0] if warm else None,
         default_ward_max=core.warmup_ward_max_setting(),
+        score_profile=ScoreProfileInfo(**score_profile.current_profile()),
     )
 
 

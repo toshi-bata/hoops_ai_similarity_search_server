@@ -1179,9 +1179,13 @@ def search_named_index_assembly(
         30, ge=1, le=1000,
         description="Per-body shortlist size used to gather candidate assemblies.",
     ),
-    sim_thresh: float = Query(
-        0.80, ge=0.0, le=1.0,
-        description="Minimum body-to-body cosine similarity for a matched pair.",
+    sim_thresh: Optional[float] = Query(
+        None, ge=0.0, le=1.0,
+        description=(
+            "Minimum body-to-body cosine similarity for a matched pair. "
+            "Omitted: the score profile's assembly_sim_thresh (0.80 legacy, "
+            "0.42 SIGNAL v3; see GET /client-config)."
+        ),
     ),
     bop_weight: float = Query(
         0.30, ge=0.0, le=1.0,
@@ -1228,7 +1232,8 @@ def search_named_index_assembly(
     ``/index/{name}/search`` (which ranks individual parts), this matches whole
     assemblies: query bodies are paired one-to-one with candidate bodies by
     Hungarian assignment, and the result is blended with a bag-of-parts
-    composition score.  Same algorithm and defaults as hoops_ai_native_bridge.
+    composition score.  Same algorithm and defaults as hoops_ai_native_bridge,
+    except that ``sim_thresh`` follows the checkpoint's score profile.
 
     Each hit reports the diagnostics behind its score: ``geom_score``,
     ``coverage``, ``matched_parts`` (matched pairs), ``candidate_parts`` (bodies
@@ -1699,14 +1704,16 @@ def index_shape_map_tree(
 @router.post("/index/{name}/map/catalogue", response_model=CatalogueResponse)
 def index_catalogue(
     name: str,
-    threshold: float = Query(
-        0.95,
+    threshold: Optional[float] = Query(
+        None,
         gt=0,
         le=1,
         description=(
             "Minimum cohesion for a node to stand as a family. A branch is cut "
             "at the first node that reaches it; branches that never do are "
-            "returned with reached=false."
+            "returned with reached=false. Omitted: the score profile's "
+            "catalogue_threshold (0.95 legacy, provisional 0.90 SIGNAL v3; see "
+            "GET /client-config). The response reports the value used."
         ),
     ),
     k_max: int = Query(

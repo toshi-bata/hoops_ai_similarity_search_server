@@ -32,6 +32,7 @@ import index_registry
 import embeddings
 import storage
 import config
+import score_profile
 
 
 def _result(assembly, score, geom=0.0, coverage=0.0, matched=0, n_parts=0, m=0):
@@ -148,6 +149,23 @@ class TestBridgeArguments(_AssemblySearchBase):
         self.assertAlmostEqual(kwargs["bop_weight"], 0.30)
         self.assertEqual(kwargs["coverage_mode"], "symmetric")
         self.assertIs(kwargs["use_idf"], True)
+
+    def test_sim_thresh_default_follows_the_v3_score_profile(self):
+        # SIGNAL v3 scores far lower than v2, so the bridge's 0.80 would match
+        # almost no body pairs; v3's default is the same top share (0.42).
+        with patch.object(
+            score_profile, "current_profile",
+            return_value=score_profile.profile(score_profile.PROFILE_V3),
+        ):
+            assembly.search_assembly_index("idx", self.QUERY_ID, 5)
+        self.assertAlmostEqual(self.matcher.calls[0]["sim_thresh"], 0.42)
+        # An explicit value is never replaced by the profile.
+        with patch.object(
+            score_profile, "current_profile",
+            return_value=score_profile.profile(score_profile.PROFILE_V3),
+        ):
+            assembly.search_assembly_index("idx", self.QUERY_ID, 5, sim_thresh=0.8)
+        self.assertAlmostEqual(self.matcher.calls[1]["sim_thresh"], 0.8)
 
     def test_tunables_are_forwarded(self):
         assembly.search_assembly_index(
@@ -897,7 +915,9 @@ class TestAssemblyEndpoint(unittest.TestCase):
         call = self.calls[0]
         self.assertEqual(call["top_k"], 10)
         self.assertEqual(call["candidate_k"], 30)
-        self.assertAlmostEqual(call["sim_thresh"], 0.80)
+        # Omitted sim_thresh reaches the domain as None: assembly.py resolves
+        # it from the checkpoint's score profile (0.80 under legacy).
+        self.assertIsNone(call["sim_thresh"])
         self.assertAlmostEqual(call["bop_weight"], 0.30)
         self.assertEqual(call["coverage_mode"], "symmetric")
         self.assertTrue(call["use_idf"])

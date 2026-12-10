@@ -75,6 +75,7 @@ import config
 import diagnostics
 import embeddings
 import index_registry
+import score_profile
 import storage
 
 # The two per-index locks this module needs live in locks.py: the shared index
@@ -462,7 +463,7 @@ def search_assembly_index(
     file_id: str,
     top_k: int,
     candidate_k: int = 30,
-    sim_thresh: float = 0.80,
+    sim_thresh: Optional[float] = None,
     bop_weight: float = 0.30,
     coverage_mode: str = "symmetric",
     use_idf: bool = True,
@@ -481,6 +482,11 @@ def search_assembly_index(
     *coverage_mode* is ``"symmetric"`` (matched mass over the larger side),
     ``"containment"`` (over the query, i.e. "which assemblies contain this
     one?") or ``"jaccard"``. Out-of-range parameters raise ``ValueError``.
+
+    *sim_thresh* is a body-to-body cosine, so its default follows the score
+    profile of the checkpoint in use (see score_profile.py): 0.80 under
+    ``legacy`` -- the bridge's value -- and 0.42 under ``v3``, the same top share
+    of part pairs. ``None`` means that default.
 
     Like :func:`search_index`, the query cannot be dropped by the SDK itself --
     ``AssemblyMatcher.search()`` discards candidates equal to the query *path*
@@ -517,6 +523,8 @@ def search_assembly_index(
             f"Invalid candidate_k {candidate_k}. Must be between 1 and "
             f"{_ASSEMBLY_CANDIDATE_K_MAX}."
         )
+    if sim_thresh is None:
+        sim_thresh = score_profile.default("assembly_sim_thresh")
     sim_thresh = float(sim_thresh)
     if not 0.0 <= sim_thresh <= 1.0:
         raise ValueError(f"Invalid sim_thresh {sim_thresh}. Must be between 0.0 and 1.0.")

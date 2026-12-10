@@ -14,6 +14,25 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import config  # noqa: E402
+import score_profile  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _legacy_score_profile(request, monkeypatch):
+    """Pin the score profile to ``legacy`` unless a test chooses otherwise.
+
+    The profile is picked from the checkpoint the server would load, which on a
+    developer machine comes from the real .env -- so without this the defaults
+    a test sees would depend on whose machine runs it. Reporting "no
+    checkpoint" gives every test the legacy defaults; tests that need v3 patch
+    ``score_profile.current_profile``. test_score_profile.py tests the lookup
+    itself and is left alone.
+    """
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_score_profile":
+        yield
+        return
+    monkeypatch.setattr(score_profile, "_current_checkpoint_name", lambda: None)
+    yield
 
 
 @pytest.fixture(autouse=True, scope="session")
