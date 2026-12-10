@@ -760,6 +760,7 @@ Main defaults per profile:
 | Assembly search Min similarity: start / floor (web) | blended assembly score (matched geometry + bag of parts) | 0.75 / 0.40 | 0.31 / 0.00 (provisional) |
 | `search-assembly` `sim_thresh` | body-to-body cosine of a matched pair | 0.80 | 0.42 |
 | `map/catalogue` `threshold` (Catalogue tab) | cohesion: mean cosine of members to the group centroid | 0.95 | 0.90 (provisional) |
+| Tag suggestions Accept / Review (Suggestions tab) | file-to-file cosine of mean body vectors | 0.94 / 0.92 | 0.85 / 0.80 |
 
 *Provisional* means not yet measured under v3. The assembly score is not a
 cosine, so the table does not apply to it: the floor drops to 0 so nothing is
@@ -770,6 +771,58 @@ exactly as one pair does. The Shape Map's **Outliers** slider (0.80–0.99, Off
 by default) compares the same point-to-centroid cosine but has no default to
 switch; under v3 the useful values are probably below its range, which is
 unchanged for now.
+
+## Tag suggestions
+
+The **Suggestions** tab (next to Catalogue) offers each untagged file the tags
+of its most similar tagged file, for a person to review and adopt. It follows
+HOOPS AI 1.2's notebook 08 (`classify_parts`): nothing is trained and no new SDK
+API is used -- only the index's vectors and `tags.json`. Each file's body
+vectors are averaged and L2-normalised, every untagged file is compared with
+every tagged file by cosine, and the closest one (argmax) lends all its tags.
+Unlike the notebook, files are only matched within their own kind (part with
+part, assembly with assembly). The per-file vectors are the ones the Shape Map
+already computes and caches; the result is cached too, and recomputed when the
+index or `tags.json` changes.
+
+Two thresholds from the score profile decide what is listed:
+
+| Profile | Accept (ticked) | Review (listed, unticked) |
+|---------|-----------------|---------------------------|
+| v3 | 0.85 | 0.80 |
+| legacy | 0.94 | 0.92 |
+
+They were measured by leave-one-out on the existing tags of tmcad-v12 (10,237
+files, 4,572 tagged, 152 tags): each tagged file was hidden in turn and given
+its nearest tagged neighbour's tags. Under v3, 98.5% were right at 0.85 or
+above (74% of the files), and 92.7% between 0.80 and 0.85. Under v2, 98.9% were
+right at 0.94 or above (73% of the files), and about 98% between 0.92 and 0.94.
+Below review nothing is listed. Either threshold can be changed on screen or
+per request.
+
+Suggestions are grouped by the tag set they would assign. Each row shows the
+untagged file's thumbnail, the source's thumbnail, the similarity and the
+status. Accept rows start ticked and review rows unticked; each group has a box
+to tick all its rows. **Adopt checked** saves the ticked rows in one write and
+then computes the list again, because the newly tagged files can now lend their
+tags to files that had no close match before. As in the Catalogue, nothing is
+computed until **Reload** is pressed.
+
+Adopted tags are ordinary tags. The entry in `tags.json` also records where
+they came from, and the next edit of that file's tags drops the record:
+
+```json
+"<file_id>": {
+  "tags": ["bolt"],
+  "updated_at": "2026-01-01T00:00:00Z",
+  "updated_by": "<client id>",
+  "suggested": {"from": "<source file_id>", "similarity": 0.9312}
+}
+```
+
+Older servers ignore the `suggested` key when reading and drop it on their next
+write. A file that was tagged after the list was computed is skipped rather
+than overwritten.
 
 ---
 
@@ -1189,6 +1242,8 @@ POST   /similarity/index/{name}/tags/{tag}/parts           # tag many parts at o
 DELETE /similarity/index/{name}/tags/{tag}/parts           # untag many parts at once
 POST   /similarity/index/{name}/parts/tags/clear?confirm=true  # remove every tag from many parts at once
 DELETE /similarity/index/{name}/tags/{tag}?confirm=true    # retire a tag everywhere
+GET    /similarity/index/{name}/tag-suggestions            # tags of the nearest tagged file, per untagged file
+POST   /similarity/index/{name}/tag-suggestions/adopt      # save chosen suggestions
 ```
 
 The server also keeps one **tag vocabulary** for the whole application
@@ -1206,6 +1261,14 @@ GET    /similarity/tag-vocabulary                          # names to choose fro
 POST   /similarity/tag-vocabulary                          # register names ahead of use
 DELETE /similarity/tag-vocabulary/{tag}                    # drop a name (parts keep the tag)
 ```
+
+`tag-suggestions` takes `accept` / `review` (default: the score profile's
+values), `kind` (`any`, `part` or `assembly`; default `any`) and `limit`
+(default 5000). It returns a summary and the rows at or above `review`,
+highest similarity first; see [Tag suggestions](#tag-suggestions). `adopt`
+takes `{"items": [{"file_id", "tags", "source_file_id", "similarity"}]}`,
+honours `If-Match` like the other tag writes, and returns `updated` and the
+`skipped` files with a reason (`already_tagged`, `not_registered`).
 
 Search endpoints accept a tag filter so results can be narrowed to tagged parts.
 
