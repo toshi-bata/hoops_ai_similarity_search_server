@@ -417,14 +417,18 @@ def run_index_add_job(
     # the failed packs being retried one by one (e.g. 1464 of 10250). The bar's
     # count goes to progress.phase_done; it is also progress.done except in the
     # "inference" phase, whose bar counts inference batches rather than files,
-    # so done keeps the last file count.
+    # so done keeps the last file count. progress.sdk_phase is the SDK bar's
+    # own stage ("embedding", "heavy", "inference") in either pass, whereas
+    # progress.phase stays "retry" for the whole of Pass 2.
     seen_phase = {"value": "embedding"}
     current_pass = {"value": 1}
 
     def _on_progress(
         phase: str, done: int, bar_total: int, err_count: int, heavy: int
     ) -> None:
-        fields: dict[str, Any] = {"phase_done": int(done), "phase_total": int(bar_total)}
+        fields: dict[str, Any] = {
+            "phase_done": int(done), "phase_total": int(bar_total), "sdk_phase": phase,
+        }
         if phase != "inference":
             fields["done"] = int(done)
         if err_count >= 0:
@@ -533,7 +537,7 @@ def run_index_add_job(
         ctx.set_total(len(retry_ids))
         ctx.set_progress(**{
             "pass": 2, "phase": "retry", "done": 0, "errors": 0, "heavy": 0,
-            "phase_done": 0, "phase_total": 0,
+            "phase_done": 0, "phase_total": 0, "sdk_phase": "",
         })
         t1 = time.perf_counter()
         result2: dict[str, Any] = {}

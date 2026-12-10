@@ -80,8 +80,6 @@ export function createRegister({ getIndexName, onJobComplete }) {
   // The followed job's Pass 1 file count, remembered so Pass 2 (whose total is
   // only the retry set) can size its own stretch of the bar. Reset per job.
   let pass1Total = 0;
-  // Pass 2 has reached inference (see describeJobProgress). Reset per job.
-  let pass2Inference = false;
 
   function clamp01(x) {
     return Math.max(0, Math.min(1, x));
@@ -601,10 +599,9 @@ export function createRegister({ getIndexName, onJobComplete }) {
   // this draws them and keeps its per-job state for the next poll.
   function renderProgress(job) {
     const view = describeJobProgress(job.progress, job.status, {
-      embedBase, embedSpan, pass1Total, pass2Inference,
+      embedBase, embedSpan, pass1Total,
     });
     pass1Total = view.pass1Total;
-    pass2Inference = view.pass2Inference;
     const { overall, pass1End, indeterminate } = view;
     setOverall(overall, view.text, { indeterminate, showCancel: true });
     setPass2Split(pass1End, overall);
@@ -617,7 +614,6 @@ export function createRegister({ getIndexName, onJobComplete }) {
   async function followJob(name, jobId, onSettled = null) {
     stopPolling();
     pass1Total = 0;
-    pass2Inference = false;
     cancelButton.dataset.jobId = jobId;
     const tick = async () => {
       let job;

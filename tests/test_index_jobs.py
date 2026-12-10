@@ -542,7 +542,9 @@ class TestLiveProgress(TestRunIndexAddJob):
         ctx.on_progress = lambda **f: seen.append(dict(f))
         core.run_index_add_job(ctx, "idx", ["0", "1"])
         self.assertIn(
-            {"phase_done": 1, "phase_total": 2, "done": 1, "errors": 0, "heavy": 0}, seen
+            {"phase_done": 1, "phase_total": 2, "sdk_phase": "embedding",
+             "done": 1, "errors": 0, "heavy": 0},
+            seen,
         )
 
     def test_the_final_count_is_absolute_not_incremental(self):
@@ -598,6 +600,26 @@ class TestLiveProgress(TestRunIndexAddJob):
         self.assertEqual(index_jobs._public_job(record).progress.phase_total, 0)
         record["progress"]["phase_total"] = 3
         self.assertEqual(index_jobs._public_job(record).progress.phase_total, 3)
+
+    def test_every_bar_update_carries_the_sdk_phase(self):
+        seen = []
+        self._fake(progress=[("embedding", 2, 2, 0, 0), ("heavy", 1, 1, 0, 0),
+                             ("inference", 1, 40, -1, -1)])
+        ctx = _FakeCtx()
+        ctx.on_progress = lambda **f: seen.append(dict(f))
+        core.run_index_add_job(ctx, "idx", ["0", "1"])
+        self.assertEqual(
+            [f["sdk_phase"] for f in seen if "sdk_phase" in f and "pass" not in f],
+            ["embedding", "heavy", "inference"],
+        )
+
+    def test_sdk_phase_is_published_and_empty_on_an_older_record(self):
+        from routers import index_jobs
+
+        record = {"job_id": "j", "progress": {"phase": "retry", "done": 1, "total": 4}}
+        self.assertEqual(index_jobs._public_job(record).progress.sdk_phase, "")
+        record["progress"]["sdk_phase"] = "inference"
+        self.assertEqual(index_jobs._public_job(record).progress.sdk_phase, "inference")
 
 
 class TestSecondPass(unittest.TestCase):
@@ -711,6 +733,37 @@ class TestSecondPass(unittest.TestCase):
         added = text.split("[ADDED]")[1].split("[RECOVERED")[0]
         self.assertIn("\n1\n", added)
         self.assertIn("RETRYABLE\t2", text.split("[FAILED]")[1])
+
+    def test_pass_two_keeps_phase_retry_and_reports_the_sdk_phase(self):
+        # Pass 2 runs the SDK's whole pipeline again; its stages reach
+        # sdk_phase while phase stays "retry".
+        bars = [
+            [("embedding", 3, 3, 1, 0)],
+            [("embedding", 1, 1, 0, 0), ("inference", 1, 4, -1, -1)],
+        ]
+
+        def add_to_index(name, file_ids, num_workers=None, time_limit=None,
+                         log_dir=None, progress_cb=None):
+            n = len(self.calls)
+            self.calls.append({"files": list(file_ids)})
+            for bar in bars[n]:
+                progress_cb(*bar)
+            errs = [{"file_id": "1", "detail": self.TIMEOUT}] if n == 0 else []
+            return {"added": len(file_ids) - len(errs), "updated": 0,
+                    "index_count": 50, "errors": errs}
+
+        index_registry.add_to_index = add_to_index
+        seen = []
+        ctx = _FakeCtx()
+        ctx.on_progress = lambda **f: seen.append(dict(f))
+        self._run(["0", "1", "2"], ctx=ctx, retry_timeouts=True)
+        start = next(i for i, f in enumerate(seen) if f.get("pass") == 2)
+        self.assertEqual(seen[start]["sdk_phase"], "")
+        pass2 = seen[start + 1:]
+        self.assertEqual([f["sdk_phase"] for f in pass2 if "sdk_phase" in f],
+                         ["embedding", "inference"])
+        self.assertFalse(any("phase" in f for f in pass2))
+        self.assertEqual(ctx.phases.count("inference"), 0)
 
     def test_no_retryable_files_means_no_pass_two(self):
         self._fake(first={"1": "Failed to load: bad"})

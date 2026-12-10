@@ -117,7 +117,9 @@ class JobProgress(BaseModel):
     # the current phase (0 until a bar is seen). In the "heavy" phase they count
     # the files being retried one by one, and done counts against phase_total.
     # In the "inference" phase (hoops_ai 1.2's 'Embedding bodies') they count
-    # inference batches, and done keeps the last file count.
+    # inference batches, and done keeps the last file count. sdk_phase is the
+    # stage of the SDK's bar ("embedding", "heavy", "inference") in either
+    # pass -- phase stays "retry" through Pass 2 -- and "" until a bar is seen.
     phase: str
     done: int
     total: int
@@ -126,6 +128,7 @@ class JobProgress(BaseModel):
     current_pass: int = 1
     phase_done: int = 0
     phase_total: int = 0
+    sdk_phase: str = ""
 
 
 class JobAcceptedResponse(BaseModel):
@@ -187,6 +190,7 @@ def _public_job(record: dict) -> JobStatusResponse:
             current_pass=int(progress.get("pass", 1)),
             phase_done=int(progress.get("phase_done") or 0),
             phase_total=int(progress.get("phase_total") or 0),
+            sdk_phase=str(progress.get("sdk_phase") or ""),
         ),
         summary=record.get("summary") or {},
         errors=record.get("errors") or [],

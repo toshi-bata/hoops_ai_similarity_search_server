@@ -28,11 +28,11 @@ class RegisterProgressTests(unittest.TestCase):
         driver = (
             f"const m = await import({json.dumps(url)});\n"
             f"const calls = {json.dumps(list(calls))};\n"
-            "let ctx = { embedBase: 35, embedSpan: 65, pass1Total: 0, pass2Inference: false };\n"
+            "let ctx = { embedBase: 35, embedSpan: 65, pass1Total: 0 };\n"
             "const out = [];\n"
             "for (const [progress, status] of calls) {\n"
             "  const v = m.describeJobProgress(progress, status, ctx);\n"
-            "  ctx = { ...ctx, pass1Total: v.pass1Total, pass2Inference: v.pass2Inference };\n"
+            "  ctx = { ...ctx, pass1Total: v.pass1Total };\n"
             "  out.push({ ...v, overall: Math.round(v.overall * 100) / 100,\n"
             "    pass1End: v.pass1End == null ? null : Math.round(v.pass1End * 100) / 100 });\n"
             "}\n"
@@ -72,9 +72,10 @@ class RegisterProgressTests(unittest.TestCase):
         )
         # No batch total yet: the stripe sweeps, as before a job reports one.
         self.assertTrue(out[0]["indeterminate"])
+        self.assertEqual(out[0]["overall"], 35.0)
         self.assertEqual(out[0]["text"], _SEP.join(["running", "all files read", "Inference\u2026"]))
         self.assertFalse(out[1]["indeterminate"])
-        self.assertEqual(out[1]["overall"], 25.0)  # 317 / 1268 of the whole track
+        self.assertEqual(out[1]["overall"], 51.25)  # 35 + 317 / 1268 * 65
         self.assertIsNone(out[1]["pass1End"])
         self.assertEqual(out[1]["text"], _SEP.join([
             "running", "all files read", "Inference: 317 / 1268 batches", "5 error(s)",
@@ -83,20 +84,15 @@ class RegisterProgressTests(unittest.TestCase):
     def test_pass2_inference_adds_the_batch_count_and_keeps_the_bar(self):
         out = self.describe(
             # Pass 1, then Pass 2 reading its 31 files, then its inference.
-            [{"phase": "embedding", "total": 10250, "done": 10250,
+            [{"phase": "embedding", "sdk_phase": "embedding", "total": 10250, "done": 10250,
               "phase_done": 10250, "phase_total": 10250}, "running"],
-            [{"phase": "retry", "total": 31, "done": 20,
+            [{"phase": "retry", "sdk_phase": "embedding", "total": 31, "done": 20,
               "phase_done": 20, "phase_total": 31}, "running"],
-            [{"phase": "retry", "total": 31, "done": 31,
+            [{"phase": "retry", "sdk_phase": "inference", "total": 31, "done": 31,
               "phase_done": 1, "phase_total": 4}, "running"],
-            # The batch count meets the file count by chance: still inference.
-            [{"phase": "retry", "total": 31, "done": 31,
-              "phase_done": 31, "phase_total": 40}, "running"],
         )
-        reading, infer, same = out[1], out[2], out[3]
-        self.assertFalse(reading["pass2Inference"])
+        reading, infer = out[1], out[2]
         self.assertEqual(reading["text"], _SEP.join(["running", "Pass 2: retrying 31 timed-out file(s)", "20 / 31"]))
-        self.assertTrue(infer["pass2Inference"])
         self.assertEqual(infer["text"], _SEP.join([
             "running", "Pass 2: retrying 31 timed-out file(s)", "31 / 31", "inference 1 / 4 batches",
         ]))
@@ -104,7 +100,13 @@ class RegisterProgressTests(unittest.TestCase):
         share = 10250 / (10250 + 31)
         self.assertEqual(infer["pass1End"], round(35 + share * 65, 2))
         self.assertEqual(infer["overall"], 100.0)
-        self.assertTrue(same["text"].endswith("inference 31 / 40 batches"))
+
+    def test_pass2_without_sdk_phase_shows_no_inference_count(self):
+        # An older server: done and phase_done differ during Pass 2 inference,
+        # but with no sdk_phase nothing is guessed from that.
+        (v,) = self.describe([{"phase": "retry", "total": 31, "done": 31,
+                               "phase_done": 1, "phase_total": 4}, "running"])
+        self.assertEqual(v["text"], _SEP.join(["running", "Pass 2: retrying 31 timed-out file(s)", "31 / 31"]))
 
 
 if __name__ == "__main__":

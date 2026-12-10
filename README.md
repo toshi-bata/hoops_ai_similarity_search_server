@@ -1465,7 +1465,12 @@ retried. `progress.phase_total` is the SDK progress bar's own total: in HOOPS AI
 counts against it (the files being retried) rather than against `total`. In the
 `inference` phase that follows (`Embedding bodies`), `progress.phase_done` /
 `phase_total` count inference batches, not files, and `done` keeps the last file
-count. Non-retryable failures are
+count. `progress.sdk_phase` names the stage of the SDK's bar (`embedding`,
+`heavy` or `inference`) in either pass, so it still tells the stages apart
+while `phase` is `retry`; it is empty until a bar is seen. The Web client
+restarts its bar from the start of the job's stretch during inference and
+shows "all files read · Inference: n / N batches", and adds "inference n / N
+batches" to Pass 2's line once `sdk_phase` is `inference`. Non-retryable failures are
 deterministic CAD errors that will never succeed, however long the budget.
 Cancellation takes effect **before** each pass starts, not during one, so split a
 large corpus into several jobs to keep cancellation and commit granularity under

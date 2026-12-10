@@ -1436,7 +1436,11 @@ curl -X POST "http://127.0.0.1:8000/similarity/index/my-parts/jobs/add" \
 `heavy` フェーズ（失敗したパックのファイルを 1 件ずつやり直す段階）では、`done` は
 `total` ではなくこの値（やり直すファイル数）に対して進みます。その後の `inference`
 フェーズ（`Embedding bodies`）では、`progress.phase_done` / `phase_total` はファイル数
-ではなく推論のバッチ数を数え、`done` は最後のファイル数のままです。再試行不可の失敗は決定的な CAD エラーであり、
+ではなく推論のバッチ数を数え、`done` は最後のファイル数のままです。`progress.sdk_phase` は
+どちらのパスでも SDK のバーの段階（`embedding`、`heavy`、`inference`）を示すため、`phase` が
+`retry` の間も段階を区別できます（バーが出るまでは空です）。Web 画面は推論中、バーをジョブの
+区間の始まりから伸ばし直して「all files read · Inference: n / N batches」と表示し、Pass 2 では
+`sdk_phase` が `inference` になると「inference n / N batches」を添えます。再試行不可の失敗は決定的な CAD エラーであり、
 予算をどれだけ与えても決して成功しません。キャンセルは各パスが始まる
 **前** にのみ有効になるため、大規模なコーパスは複数のジョブに分割して、キャンセルと
 コミットの粒度を制御下に置いてください。
