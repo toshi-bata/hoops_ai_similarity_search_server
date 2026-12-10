@@ -12,6 +12,11 @@
 // The Tag filter narrows the list to the rows that would assign one tag. Ticks
 // survive a change of filter, but Adopt only sends the rows on screen.
 //
+// Each row also has its own Accept, which adopts that row alone and takes it
+// off the list in place (no refetch, so the scroll position, ticks and Tag
+// stay), and Compare, which overlays the untagged file (A) on its source (B)
+// in the viewer with the row's similarity.
+//
 // Like the Catalogue, nothing is fetched on entering the tab: Reload asks.
 
 import * as api from './api.js';
@@ -28,11 +33,13 @@ import {
   tagOptionLabel,
   filterByTag,
   visibleAdoptItems,
+  adoptItems,
+  withoutSuggestion,
 } from './tag-suggest-model.js';
 
 const $ = (id) => document.getElementById(id);
 
-export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {}) {
+export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCompare } = {}) {
   let suggestions = [];
   let checked = new Set();
   let busy = false;
@@ -47,6 +54,9 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
   let tagTruncated = false;
   let byTag = [];
   let lastPayload = null;
+  // Groups the user folded, by group key, so a re-render after a single
+  // Accept does not open them again. Reset with the list.
+  let collapsed = new Set();
 
   const list = $('suggest-list');
   const acceptInput = $('suggest-accept');
@@ -73,6 +83,8 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
       const el = $(id);
       if (el) el.disabled = busy;
     }
+    // One write at a time: the rows' own Accept buttons wait as well.
+    if (list) for (const el of list.querySelectorAll('.suggest-accept-one')) el.disabled = busy;
   }
 
   // "All tags" plus every tag with suggestions, most first. The selection is
@@ -158,13 +170,37 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     });
     const score = document.createElement('div');
     score.className = 'suggest-score';
+    const line = document.createElement('div');
+    line.className = 'suggest-score-line';
     const sim = document.createElement('span');
     sim.className = 'suggest-sim';
     sim.textContent = Number(s.similarity).toFixed(4);
     const status = document.createElement('span');
     status.className = 'suggest-status';
     status.textContent = s.status;
-    score.append(sim, status);
+    line.append(sim, status);
+    const acceptButton = document.createElement('button');
+    acceptButton.type = 'button';
+    acceptButton.className = 'suggest-accept-one';
+    acceptButton.textContent = 'Accept';
+    acceptButton.title = `Adopt this row alone: tag it ${(s.tags || []).join(', ')}`;
+    acceptButton.disabled = busy;
+    acceptButton.addEventListener('click', () => { adoptOne(s, acceptButton).catch(() => {}); });
+    const compareButton = document.createElement('button');
+    compareButton.type = 'button';
+    compareButton.className = 'suggest-compare';
+    compareButton.textContent = 'Compare';
+    compareButton.title = 'Overlay the untagged file (base) and its source (added) in the viewer';
+    compareButton.disabled = !onCompare;
+    compareButton.addEventListener('click', () => {
+      if (!onCompare) return;
+      onCompare(
+        { fileId: s.file_id, filename: s.name || s.file_id, indexed: true },
+        { fileId: s.source_file_id, filename: s.source_name || s.source_file_id, indexed: true },
+        Number(s.similarity),
+      );
+    });
+    score.append(line, acceptButton, compareButton);
     const tagsText = (Array.isArray(s.tags) ? s.tags : []).join(', ');
     const source = figure(
       s.source_name, s.source_file_id, 'Tagged source',
@@ -180,13 +216,20 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     return { row, box };
   }
 
-  function render() {
+  // keepScroll: re-render in place (after a single Accept) at the same
+  // scroll position rather than from the top of a fresh list.
+  function render({ keepScroll = false } = {}) {
     if (!list) return;
+    const top = list.scrollTop;
     list.replaceChildren();
     for (const group of groupSuggestions(filterByTag(suggestions, selectedTag))) {
       const section = document.createElement('details');
       section.className = 'suggest-group';
-      section.open = true;
+      section.open = !collapsed.has(group.key);
+      section.addEventListener('toggle', () => {
+        if (section.open) collapsed.delete(group.key);
+        else collapsed.add(group.key);
+      });
       const head = document.createElement('summary');
       const all = document.createElement('input');
       all.type = 'checkbox';
@@ -223,6 +266,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
       syncGroupBox(all, group);
       list.append(section);
     }
+    if (keepScroll) list.scrollTop = top;
     renderAdoptButton();
   }
 
@@ -295,6 +339,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
         tagTruncated = Boolean(one.summary && one.summary.truncated);
       }
       checked = initiallyChecked(suggestions);
+      collapsed = new Set();
       loadedFor = name;
       if (!thresholdsTouched) {
         if (acceptInput) acceptInput.value = String(payload.accept);
@@ -325,9 +370,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
         api.adoptTagSuggestions(name, items, { clientId: clientId() }),
       ));
     } catch (err) {
-      busy = false;
-      renderAdoptButton();
-      setNote(`Could not save: ${err && err.message ? err.message : err}`);
+      adoptFailed(err);
       return;
     }
     busy = false;
@@ -351,9 +394,72 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     setNote(`${saved} ${$('suggest-note') ? $('suggest-note').textContent : ''}`);
   }
 
+  // A failed write, whether from Adopt checked or a row's Accept: withLoading
+  // has already shown the error banner; the list is left as it was.
+  function adoptFailed(err) {
+    busy = false;
+    renderAdoptButton();
+    setNote(`Could not save: ${err && err.message ? err.message : err}`);
+  }
+
+  // Adopt one row on its own, with the same request as Adopt checked (one
+  // item, same client id, no If-Match). On success the row leaves the list
+  // and the counts follow in place -- group headings and the Adopt checked
+  // count from the rows, the Tag list and the note from withoutSuggestion --
+  // so the user keeps their place. A file skipped as tagged meanwhile is
+  // taken off too: it is no longer untagged either way.
+  async function adoptOne(s, button) {
+    const name = getIndexName();
+    if (busy || !name || name !== loadedFor) return;
+    const items = adoptItems([s], new Set([s.file_id]));
+    busy = true;
+    if (button) button.disabled = true;
+    renderAdoptButton();
+    setNote('Saving 1 file\u2026');
+    let result;
+    try {
+      ({ data: result } = await withLoading(() =>
+        api.adoptTagSuggestions(name, items, { clientId: clientId() }),
+      ));
+    } catch (err) {
+      adoptFailed(err);
+      return;
+    }
+    busy = false;
+    if (getIndexName() !== name) {
+      renderAdoptButton();
+      return;
+    }
+    const skipped = (Array.isArray(result.skipped) ? result.skipped : []).length > 0;
+    const next = withoutSuggestion(
+      { suggestions, byTag, summary: lastPayload ? lastPayload.summary : {} },
+      s.file_id,
+    );
+    suggestions = next.suggestions;
+    byTag = next.byTag;
+    if (lastPayload) lastPayload = { ...lastPayload, summary: next.summary };
+    checked.delete(s.file_id);
+    renderTagSelect();
+    render({ keepScroll: true });
+    const label = s.name || s.file_id;
+    setNote(
+      (skipped
+        ? `Skipped ${label} (tagged meanwhile or no longer registered). `
+        : `Tagged ${label}: ${(s.tags || []).join(', ')}. `) + describe(),
+    );
+    if (onAdopted && !skipped) {
+      try {
+        await onAdopted(name, [{ id: s.file_id, tags: items[0].tags }]);
+      } catch {
+        // The gallery refresh is a courtesy; the write already succeeded.
+      }
+    }
+  }
+
   function clear(note) {
     suggestions = [];
     checked = new Set();
+    collapsed = new Set();
     loadedFor = null;
     loadedTag = null;
     fullTruncated = false;

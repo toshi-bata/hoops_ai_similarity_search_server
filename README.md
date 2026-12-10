@@ -808,6 +808,15 @@ source's tags on the right, which are the tags adopting the row assigns.
 Double-click a thumbnail to open the part in the viewer. Accept rows start
 ticked and review rows unticked; each group has a box to tick all its rows.
 
+The right-hand column of a row holds the similarity with its status and two
+buttons. **Accept** adopts that row alone (the same request as Adopt checked,
+with one item); the row then leaves the list in place, and the group heading,
+the Tag list, the note and the Adopt checked count follow without a reload,
+so the scroll position, ticks and Tag stay. It is filled green on accept rows
+and outlined in amber on review rows. **Compare** opens the Compare panel with
+the untagged file as A (base) and the source as B (added), showing the row's
+similarity; the Suggestions tab is left as it was.
+
 The **Tag** list narrows the view to one tag, listed as "tag (accept / review)"
 with the most suggestions first. Ticks survive switching tags, but
 **Adopt checked** (and its count) covers only the ticked rows on screen.

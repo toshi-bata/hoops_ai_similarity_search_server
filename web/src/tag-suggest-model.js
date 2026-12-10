@@ -123,3 +123,38 @@ export function filterByTag(suggestions, tag) {
 export function visibleAdoptItems(suggestions, checked, tag) {
   return adoptItems(filterByTag(suggestions, tag), checked);
 }
+
+// The state after one row was adopted on its own: the row leaves the list,
+// its tags' accept/review counts drop by one (a tag left with none leaves
+// by_tag, in the same order as tagCounts), and the summary counts it as
+// tagged. Group counts and the Adopt checked count follow from the rows, so
+// they need no bookkeeping of their own. Returns the same shapes it was given
+// (new objects); *removed* is the row, or null when it was not in the list.
+export function withoutSuggestion({ suggestions, byTag, summary } = {}, fileId) {
+  const rows = Array.isArray(suggestions) ? suggestions : [];
+  const removed = rows.find((s) => s && s.file_id === fileId) || null;
+  const tags = Array.isArray(byTag) ? byTag.map((r) => ({ ...r })) : [];
+  const next = summary && typeof summary === 'object' ? { ...summary } : {};
+  if (!removed) return { suggestions: rows, byTag: tags, summary: next, removed };
+  const field = removed.status === 'accept' ? 'accept' : 'review';
+  const hit = new Set(Array.isArray(removed.tags) ? removed.tags : []);
+  const counted = tags
+    .map((r) => (hit.has(r.tag) ? { ...r, [field]: Math.max(0, (r[field] || 0) - 1) } : r))
+    .filter((r) => (r.accept || 0) + (r.review || 0) > 0)
+    .sort(
+      (a, b) => b.accept + b.review - (a.accept + a.review) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0),
+    );
+  const dec = (key) => {
+    if (typeof next[key] === 'number') next[key] = Math.max(0, next[key] - 1);
+  };
+  dec(field);
+  dec('returned');
+  dec('untagged');
+  if (typeof next.tagged === 'number') next.tagged += 1;
+  return {
+    suggestions: rows.filter((s) => s !== removed),
+    byTag: counted,
+    summary: next,
+    removed,
+  };
+}

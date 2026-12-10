@@ -24,7 +24,7 @@ import { showComparison, showPart, COMPARE_LEGEND } from './viewer.js';
 // after the user ends a comparison and the base part has been restored alone,
 // so the host can update any UI that tracks whether a comparison is on screen.
 // `getIndexName` supplies the index an indexed part's SCS lives on. Returns
-// { startWith(a, b), hide(), close() }.
+// { startWith(a, b, options), hide(), close() }.
 export function initCompare({ onStart, onClose, getIndexName } = {}) {
   const panel = document.getElementById('compare-panel');
   const scoreEl = document.getElementById('compare-score');
@@ -224,7 +224,10 @@ export function initCompare({ onStart, onClose, getIndexName } = {}) {
   // Run a comparison of part `a` (base, the model already open) against part `b`
   // (added). Both are `{ fileId, filename, indexed }`. The visual comparison is
   // the point; the similarity number is best-effort (see the file header).
-  async function startWith(a, b) {
+  // `options.score`, when a number, is a similarity the caller already has
+  // (the Suggestions tab knows it from its row): it is shown as is and
+  // api.compareFiles is not called.
+  async function startWith(a, b, options = {}) {
     clearError();
     if (!a || !b) return;
     if (a.fileId === b.fileId) {
@@ -241,11 +244,16 @@ export function initCompare({ onStart, onClose, getIndexName } = {}) {
       // case the endpoint fails; the visual comparison still stands, so fall
       // back to no number rather than aborting.
       let score = null;
-      try {
-        const result = await withLoading(() => api.compareFiles([a.fileId, b.fileId]));
-        score = result.pairs && result.pairs[0] ? result.pairs[0].score : null;
-      } catch (_scoreErr) {
-        score = null;
+      const known = options && options.score;
+      if (typeof known === 'number' && Number.isFinite(known)) {
+        score = known;
+      } else {
+        try {
+          const result = await withLoading(() => api.compareFiles([a.fileId, b.fileId]));
+          score = result.pairs && result.pairs[0] ? result.pairs[0].score : null;
+        } catch (_scoreErr) {
+          score = null;
+        }
       }
 
       controller = await showComparison({ scsA, scsB });

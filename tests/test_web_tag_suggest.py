@@ -110,6 +110,41 @@ class WebTagSuggestModelTests(unittest.TestCase):
         # 'a' is ticked but hidden under M6, so it is not sent.
         self.assertEqual(out, [["b", "d"], ["a"], ["a", "b", "d"]])
 
+    def test_accepting_one_row_updates_every_count(self):
+        out = self.run_js(
+            "const byTag = m.tagCounts(rows);\n"
+            "const summary = {accept: 2, review: 2, returned: 4, untagged: 10, tagged: 5};\n"
+            "const next = m.withoutSuggestion({suggestions: rows, byTag, summary}, 'b');\n"
+            "const ticked = new Set(['a', 'b']);\n"
+            "ticked.delete('b');\n"
+            "return {\n"
+            "  removed: next.removed.file_id,\n"
+            "  groups: m.groupSuggestions(next.suggestions).map((g) => [g.label, g.items.length, g.accept, g.review]),\n"
+            "  byTag: next.byTag.map(m.tagOptionLabel),\n"
+            "  summary: next.summary,\n"
+            "  adopt: m.visibleAdoptItems(next.suggestions, ticked, '').length,\n"
+            "  adoptM6: m.visibleAdoptItems(next.suggestions, ticked, 'M6').length,\n"
+            "  untouched: rows.length,\n"
+            "};"
+        )
+        self.assertEqual(out["removed"], "b")
+        # The "nut, M6" group is gone; the other groups keep their counts.
+        self.assertEqual(out["groups"], [["bolt", 2, 1, 1], ["M6", 1, 0, 1]])
+        # b was an accept row tagged nut and M6: nut has none left, M6 one review.
+        self.assertEqual(out["byTag"], ["bolt (1 / 1)", "M6 (0 / 1)"])
+        self.assertEqual(out["summary"], {"accept": 1, "review": 2, "returned": 3, "untagged": 9, "tagged": 6})
+        self.assertEqual([out["adopt"], out["adoptM6"]], [1, 0])
+        self.assertEqual(out["untouched"], 4)
+
+    def test_accepting_a_review_row_and_an_unknown_row(self):
+        out = self.run_js(
+            "const byTag = m.tagCounts(rows);\n"
+            "const one = m.withoutSuggestion({suggestions: rows, byTag, summary: {review: 2}}, 'd');\n"
+            "const none = m.withoutSuggestion({suggestions: rows, byTag, summary: {review: 2}}, 'zz');\n"
+            "return [one.byTag.map(m.tagOptionLabel), one.summary, none.removed, none.suggestions.length];"
+        )
+        self.assertEqual(out, [["bolt (1 / 1)", "M6 (1 / 0)", "nut (1 / 0)"], {"review": 1}, None, 4])
+
     def test_path_label_keeps_the_file_name_and_one_parent(self):
         out = self.run_js(
             "return ['mechcad/parts/bracket/863.stp', 'C:\\\\data\\\\bracket\\\\863.stp', "
@@ -127,6 +162,77 @@ class WebTagSuggestModelTests(unittest.TestCase):
         out = self.run_js("return [0.999, 0.85, 0.8, '0.92', null, 'x'].map(m.formatThreshold);")
         self.assertEqual(out, ["0.999", "0.85", "0.8", "0.92", "", ""])
 
+
+_COMPARE = _MODULE.parent / "compare.js"
+
+# compare.js runs in the browser. Its three imports are swapped for stubs
+# (counting api.compareFiles) and the DOM for plain objects, so startWith can
+# run under Node far enough to show which score reaches the panel.
+_COMPARE_DRIVER = r"""
+import fs from 'node:fs';
+let src = fs.readFileSync(process.argv[2], 'utf8');
+const swaps = [
+  ["import * as api from './api.js';", 'const api = globalThis.__api;'],
+  ["import { withLoading, showError, clearError } from './ui.js';",
+   'const { withLoading, showError, clearError } = globalThis.__ui;'],
+  ["import { showComparison, showPart, COMPARE_LEGEND } from './viewer.js';",
+   'const { showComparison, showPart, COMPARE_LEGEND } = globalThis.__viewer;'],
+];
+for (const [from, to] of swaps) {
+  if (!src.includes(from)) throw new Error('import not found: ' + from);
+  src = src.replace(from, to);
+}
+const calls = { compareFiles: 0 };
+globalThis.__api = {
+  scsUrl: (name, id) => `scs:${id}`,
+  exportScs: async () => ({ scs_url: 'x' }),
+  compareFiles: async () => { calls.compareFiles += 1; return { pairs: [{ score: 0.5 }] }; },
+};
+globalThis.__ui = { withLoading: (fn) => fn(), showError: (e) => { throw e; }, clearError: () => {} };
+globalThis.__viewer = {
+  showComparison: async () => ({ readProperties: () => null, setEnabled() {}, setAligned() {} }),
+  showPart() {},
+  COMPARE_LEGEND: { only1: [1, 0, 0], only2: [0, 0, 1], same: [9, 9, 9] },
+};
+const el = () => ({
+  hidden: true, textContent: '', title: '', innerHTML: '', checked: false, style: {},
+  classList: { toggle() {}, add() {} },
+  addEventListener() {}, append() {}, appendChild() {}, setAttribute() {},
+});
+const byId = new Map();
+globalThis.document = {
+  getElementById: (id) => { if (!byId.has(id)) byId.set(id, el()); return byId.get(id); },
+  querySelector: () => el(),
+  createElement: () => el(),
+};
+const url = 'data:text/javascript;base64,' + Buffer.from(src).toString('base64');
+const { initCompare } = await import(url);
+const compare = initCompare({ getIndexName: () => 'idx' });
+const a = { fileId: 'a', filename: 'a.stp', indexed: true };
+const b = { fileId: 'b', filename: 'b.stp', indexed: true };
+const out = [];
+await compare.startWith(a, b, { score: 0.8123 });
+out.push([calls.compareFiles, byId.get('compare-score').textContent]);
+await compare.startWith(a, b);
+out.push([calls.compareFiles, byId.get('compare-score').textContent]);
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@unittest.skipIf(_node() is None, "Node is not installed")
+class WebCompareKnownScoreTests(unittest.TestCase):
+    def test_a_known_score_is_shown_without_compare_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "driver.mjs"
+            path.write_text(_COMPARE_DRIVER, encoding="utf-8")
+            result = subprocess.run(
+                [_node(), str(path), str(_COMPARE)],
+                capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # With { score }: no request, the row's number. Without: one request,
+        # its result -- the existing callers' path is unchanged.
+        self.assertEqual(json.loads(result.stdout), [[0, "0.8123"], [1, "0.5000"]])
 
 if __name__ == "__main__":
     unittest.main()

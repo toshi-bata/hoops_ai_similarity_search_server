@@ -2705,6 +2705,16 @@ initCatalogue();
 tagSuggestions = createTagSuggestions({
   getIndexName: () => state.indexName,
   onOpenPart: (id, filename) => openPart({ id, filename: filename || id }),
+  // Compare a suggestion's untagged file (A, base) with its source (B,
+  // added). A becomes the query, as when a part is opened, so closing the
+  // comparison leaves A on screen with the viewer state that goes with it.
+  // The Suggestions pane is not touched: its scroll, ticks and Tag stay.
+  onCompare: (a, b, score) => {
+    if (!compare) return;
+    state.query = { fileId: a.fileId, filename: a.filename, indexed: true };
+    updateFindEnabled();
+    compare.startWith(a, b, { score });
+  },
   onAdopted: async (name, changed) => {
     if (name !== state.indexName) return;
     onBulkTagged(changed);
