@@ -409,6 +409,36 @@ def _compare(ids: list, timeout: float) -> dict:
                timeout=max(timeout, 1.0))
 
 
+def _score_profile() -> Optional[dict]:
+    """The score profile of the server's checkpoint, or None when unknown.
+
+    Similarity scores are on a checkpoint-dependent scale: under SIGNAL v3
+    (HOOPS AI 1.2) two parts of different kinds score around 0.03 and 0.31 is
+    the default "similar" line, where v2 put them around 0.50 and 0.75. The
+    server reports which scale it uses (GET /client-config); it is attached to
+    every result that carries scores so the numbers can be read correctly.
+    Not cached, because the server may be restarted with another checkpoint.
+    Call only after a request has already confirmed the server is up. An
+    older server without the field, or any failure, gives None.
+    """
+    try:
+        cfg = _http("GET", "/client-config", timeout=10.0).json()
+    except (SimError, ValueError):
+        return None
+    prof = cfg.get("score_profile") if isinstance(cfg, dict) else None
+    if not isinstance(prof, dict) or not isinstance(prof.get("defaults"), dict):
+        return None
+    return {"name": prof.get("name"), "defaults": prof["defaults"],
+            "provisional": list(prof.get("provisional") or [])}
+
+
+def _with_profile(result: dict) -> dict:
+    prof = _score_profile()
+    if prof is not None:
+        result["score_profile"] = prof
+    return result
+
+
 def _summarise_pairs(data: dict) -> dict:
     names = [f["filename"] for f in data.get("files", [])]
     pairs = sorted(data.get("pairs", []), key=lambda p: -p["score"])
@@ -425,7 +455,9 @@ def _summarise_pairs(data: dict) -> dict:
 def compare_parts(paths: list[str], timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Compare CAD files (paths on the server machine) by embedding similarity.
 
-    Returns the pairs, highest similarity first. Returns what it has, with
+    Returns the pairs, highest similarity first, and ``score_profile``: the
+    checkpoint's score scale and default thresholds (``part_search_default``
+    is the usual "similar" line for a pair). Returns what it has, with
     ``timed_out`` set, when ``timeout`` seconds pass first.
     """
     if not 2 <= len(paths) <= MAX_FILES_COMPARE:
@@ -442,7 +474,7 @@ def compare_parts(paths: list[str], timeout: float = DEFAULT_TIMEOUT) -> dict:
         if "Timed out" in str(exc):
             return {"timed_out": True, "uploaded": len(ids), "requested": len(paths)}
         return {"error": str(exc)}
-    return _summarise_pairs(data)
+    return _with_profile(_summarise_pairs(data))
 
 
 @mcp.tool()
@@ -565,7 +597,10 @@ def search_similar(index: str, path: Optional[str] = None, part_id: Optional[str
                    k: int = 20, mode: str = "part") -> dict:
     """Find parts (mode "part") or assemblies (mode "assembly") similar to a query.
 
-    Give either ``path`` (a file on the server machine) or ``part_id``.
+    Give either ``path`` (a file on the server machine) or ``part_id``. The
+    server applies its checkpoint's default thresholds; ``score_profile`` in
+    the result tells how to read the scores (``part_search_default`` /
+    ``assembly_search_default`` is the usual "similar" line).
     """
     if bool(path) == bool(part_id):
         return {"error": "Give exactly one of path or part_id."}
@@ -585,7 +620,7 @@ def search_similar(index: str, path: Optional[str] = None, part_id: Optional[str
         if mode == "assembly":
             row["coverage"] = round(h.get("coverage", 0.0), 4)
         hits.append(row)
-    return {"hits": hits, "count": len(hits)}
+    return _with_profile({"hits": hits, "count": len(hits)})
 
 
 def _part_row(it: dict) -> dict:

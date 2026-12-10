@@ -62,12 +62,12 @@ machine, or with a server that can see the same paths.
 | Group | Tool | Calls |
 |-------|------|-------|
 | Server | `server_status`, `start_server`, `stop_server` | `GET /similarity/index/list` (liveness) |
-| Verify | `compare_parts(paths, timeout)` | `POST /files/upload-from-path`, `POST /similarity/compare` |
+| Verify | `compare_parts(paths, timeout)` | `POST /files/upload-from-path`, `POST /similarity/compare`, `GET /client-config` |
 | | `embed_part(path, include_vector)` | `POST /files/upload-from-path`, `POST /similarity/embed` |
 | | `make_transformed_copy(path, translate, rotate_deg, axis)` | none (local file) |
 | | `translation_stability(path, shifts, rotations_deg, timeout)` | as `compare_parts` |
 | Search | `list_indexes`, `index_stats(index)`, `model_consistency(index)` | `GET /similarity/index/list`, `GET /similarity/index/{name}/stats`, `GET /similarity/index/{name}/model-consistency` |
-| | `search_similar(index, path or part_id, k, mode)` | `POST /similarity/index/{name}/search` or `/search-assembly` |
+| | `search_similar(index, path or part_id, k, mode)` | `POST /similarity/index/{name}/search` or `/search-assembly`, `GET /client-config` |
 | | `list_parts`, `get_part`, `get_part_thumbnail` | `GET /similarity/index/{name}/parts`, `.../parts/{id}/thumbnail` |
 | Tags | `list_tags`, `parts_by_tag` | `GET .../tags`, `GET .../parts?tags=` |
 | | `set_part_tags`, `tag_parts`, `untag_parts` | `PUT .../parts/{id}/tags`, `POST` / `DELETE .../tags/{tag}/parts` |
@@ -85,6 +85,12 @@ return what they have, with `timed_out` set, when it passes.
 
 Notes on what the API allows:
 
+- `compare_parts` and `search_similar` add `score_profile` (`name` `v3` or
+  `legacy`, the default thresholds and which of them are provisional), read
+  from `GET /client-config`. Scores are on the checkpoint's scale: under SIGNAL
+  v3 a pair at 0.3 is already similar, under v2 it is not. `search_similar`
+  sends no threshold, so the server applies the profile's defaults. The field
+  is left out when the server is older than it.
 - `embed_part` returns the model, dimension and body count. The embed endpoint
   has no oriented bounding box.
 - `get_part` and `list_parts(filename=...)` page through the listing, because

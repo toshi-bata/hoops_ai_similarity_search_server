@@ -60,12 +60,12 @@ uv sync
 | 分類 | ツール | 呼ぶ API |
 |------|--------|----------|
 | サーバー | `server_status`、`start_server`、`stop_server` | `GET /similarity/index/list`（応答確認） |
-| 検証 | `compare_parts(paths, timeout)` | `POST /files/upload-from-path`、`POST /similarity/compare` |
+| 検証 | `compare_parts(paths, timeout)` | `POST /files/upload-from-path`、`POST /similarity/compare`、`GET /client-config` |
 | | `embed_part(path, include_vector)` | `POST /files/upload-from-path`、`POST /similarity/embed` |
 | | `make_transformed_copy(path, translate, rotate_deg, axis)` | なし（ローカルのファイル） |
 | | `translation_stability(path, shifts, rotations_deg, timeout)` | `compare_parts` と同じ |
 | 検索 | `list_indexes`、`index_stats(index)`、`model_consistency(index)` | `GET /similarity/index/list`、`GET /similarity/index/{name}/stats`、`GET /similarity/index/{name}/model-consistency` |
-| | `search_similar(index, path または part_id, k, mode)` | `POST /similarity/index/{name}/search` または `/search-assembly` |
+| | `search_similar(index, path または part_id, k, mode)` | `POST /similarity/index/{name}/search` または `/search-assembly`、`GET /client-config` |
 | | `list_parts`、`get_part`、`get_part_thumbnail` | `GET /similarity/index/{name}/parts`、`.../parts/{id}/thumbnail` |
 | タグ | `list_tags`、`parts_by_tag` | `GET .../tags`、`GET .../parts?tags=` |
 | | `set_part_tags`、`tag_parts`、`untag_parts` | `PUT .../parts/{id}/tags`、`POST` / `DELETE .../tags/{tag}/parts` |
@@ -83,6 +83,11 @@ uv sync
 
 API の制約に関する注記:
 
+- `compare_parts` と `search_similar` の結果には、`GET /client-config` から読んだ
+  `score_profile`（`name` が `v3` または `legacy`、既定の閾値、そのうち暫定値の項目）が
+  付きます。スコアの目盛りはチェックポイントで違い、SIGNAL v3 では 0.3 でも十分に
+  似ていますが、v2 ではそうではありません。`search_similar` は閾値を送らないので、
+  サーバーが profile の既定値を使います。この項目がない古いサーバーでは付きません。
 - `embed_part` が返すのはモデル、次元、ボディ数です。embed エンドポイントには
   OBB（oriented bounding box）がありません。
 - `get_part` と `list_parts(filename=...)` は、1 件取得や名前フィルターの API が

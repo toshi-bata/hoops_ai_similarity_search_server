@@ -171,6 +171,52 @@ def test_compare_pairs_are_sorted_and_capped(srv):
     assert scores == sorted(scores, reverse=True)
 
 
+# -- score profile -----------------------------------------------------------
+
+V3_PROFILE = {
+    "name": "v3", "label": "SIGNAL v3",
+    "defaults": {"part_search_min": 0.12, "part_search_default": 0.31,
+                 "assembly_search_min": 0.0, "assembly_search_default": 0.31,
+                 "assembly_sim_thresh": 0.42, "catalogue_threshold": 0.9},
+    "provisional": ["assembly_search_min"],
+}
+
+
+def _search_handler(seen, client_config):
+    def handler(request):
+        path = request.url.path
+        if path == "/client-config":
+            if client_config is None:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            return httpx.Response(200, json=client_config)
+        if path.endswith("/search") or path.endswith("/search-assembly"):
+            seen["params"] = dict(request.url.params)
+            return httpx.Response(200, json={"hits": [
+                {"id": "p1", "score": 0.31234, "metadata": {"filename": "a.stp"}}]})
+        return httpx.Response(200, json=[])
+    return handler
+
+
+def test_search_carries_the_score_profile_and_sends_no_threshold(srv):
+    seen = {}
+    srv._transport = _transport(_search_handler(seen, {"demo": False, "score_profile": V3_PROFILE}))
+    out = srv.search_similar("idx", part_id="q", mode="assembly")
+    assert out["count"] == 1
+    assert out["score_profile"]["name"] == "v3"
+    assert out["score_profile"]["defaults"]["assembly_sim_thresh"] == 0.42
+    assert out["score_profile"]["provisional"] == ["assembly_search_min"]
+    # The server's profile decides the threshold; the tool must not pin one.
+    assert "sim_thresh" not in seen["params"]
+
+
+def test_search_without_a_profile_omits_the_field(srv):
+    for cfg in (None, {"demo": False}):
+        srv._transport = _transport(_search_handler({}, cfg))
+        out = srv.search_similar("idx", part_id="q")
+        assert out["count"] == 1
+        assert "score_profile" not in out
+
+
 def test_list_parts_limit_is_capped(srv):
     seen = {}
 
