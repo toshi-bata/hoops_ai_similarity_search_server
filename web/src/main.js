@@ -26,6 +26,7 @@ import { showPart, showEmptyViewer, showViewerMessage } from './viewer.js';
 import { createShapeMap } from './shape-map.js';
 import { createRegister } from './register.js';
 import { initViewportTheme } from './viewport-theme.js';
+import { setScoreProfile, scoreDefaults } from './score-profile.js';
 
 // The virtual-scroll Browse gallery for the current index (null until chosen).
 let gallery = null;
@@ -489,7 +490,11 @@ async function buildGallery(name) {
 // cluster count, clustering or ceiling setter is called from this path. (See
 // #194/#204, where a selection path that did call one rebuilt the map on every
 // click and threw away the tree's expansion with it.)
-const CATALOGUE_DEFAULT_THRESHOLD = 0.95;
+//
+// The threshold's default is the server's score profile (score-profile.js):
+// 0.95 under v2/legacy, a provisional 0.90 under SIGNAL v3. 0.95 in index.html
+// is only the value shown until /client-config answers.
+let catalogueThresholdTouched = false;
 const CATALOGUE_DEFAULT_MIN_PARTS = 2;
 // The size at which "reached the threshold" is worth repeating to a user.
 // Cohesion is entangled with group size: the mean over a three-part group's
@@ -911,7 +916,7 @@ async function loadCatalogue() {
     clearCatalogue('');
     return;
   }
-  const threshold = catalogueNumber('catalogue-threshold', CATALOGUE_DEFAULT_THRESHOLD);
+  const threshold = catalogueNumber('catalogue-threshold', scoreDefaults().catalogue_threshold);
   if (!(threshold > 0) || threshold > 1) {
     setCatalogueNote('Threshold must be greater than 0 and at most 1.');
     return;
@@ -972,6 +977,14 @@ function initCatalogue() {
   document.getElementById('catalogue-reload').addEventListener('click', () => {
     loadCatalogue().catch(() => {});
   });
+  // Once the user edits the threshold, the profile default no longer replaces
+  // it (see applyServerScoreProfile).
+  const thresholdInput = document.getElementById('catalogue-threshold');
+  if (thresholdInput) {
+    thresholdInput.addEventListener('input', () => {
+      catalogueThresholdTouched = true;
+    });
+  }
   document.getElementById('catalogue-select-confident').addEventListener('click', () => {
     catalogueSelectAll('confident');
   });
@@ -2240,7 +2253,20 @@ async function initClientConfig() {
     settings && settings.warm_clusterings,
   );
   applyServerWardMax(settings && settings.default_ward_max);
+  applyServerScoreProfile(settings && settings.score_profile);
   setMapControls();
+}
+
+// Adopt the default thresholds of the server's score profile. A server built
+// before this field existed answers without it and the client keeps the legacy
+// values. The search slider reads the profile on every search; the catalogue
+// threshold is a box the user may already have edited, so it is only replaced
+// while untouched.
+function applyServerScoreProfile(profile) {
+  setScoreProfile(profile);
+  const el = document.getElementById('catalogue-threshold');
+  if (!el || catalogueThresholdTouched) return;
+  el.value = String(scoreDefaults().catalogue_threshold);
 }
 
 // Adopt what the server warmed, as far as this client can offer it. A server

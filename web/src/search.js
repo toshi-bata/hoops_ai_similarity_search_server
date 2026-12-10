@@ -15,6 +15,7 @@ import { TILE_WIDTH, SEARCH_TOP_K } from './config.js';
 import { state } from './state.js';
 import { clientId } from './client-id.js';
 import { renderTile } from './tile.js';
+import { scoreDefaults } from './score-profile.js';
 import { openTagPopover } from './tag-picker.js';
 import { withLoading, clearError, showError } from './ui.js';
 
@@ -207,13 +208,17 @@ export function initSearch({
 
   // Set the similarity slider's range for the search kind and reset it to the
   // default. Parts score higher on average than assemblies, so each kind gets a
-  // range that makes the useful band easy to reach.
+  // range that makes the useful band easy to reach. The numbers come from the
+  // server's score profile (score-profile.js): SIGNAL v3 scores far lower than
+  // v2, so a fixed range would hide most v3 hits.
   function applyThresholdRange(kind) {
-    const min = kind === 'assembly' ? 0.4 : 0.6;
+    const d = scoreDefaults();
+    const min = kind === 'assembly' ? d.assembly_search_min : d.part_search_min;
+    const start = kind === 'assembly' ? d.assembly_search_default : d.part_search_default;
     thresholdInput.min = String(min);
     thresholdInput.max = '1';
-    thresholdInput.value = '0.75';
-    thresholdValue.textContent = '0.7500';
+    thresholdInput.value = String(start);
+    thresholdValue.textContent = Number(thresholdInput.value).toFixed(4);
   }
 
   // Does a hit pass the results filter (tag slice)? The filter narrows only what
