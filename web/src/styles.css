@@ -2720,6 +2720,26 @@ body {
    One collapsible block per tag set; each row is the untagged file, an arrow,
    the tagged file its tags come from, the similarity and the status. The
    controls row and the note reuse the Catalogue's classes. */
+/* A tag name can be a sentence long, and a select is as wide as its longest
+   option. Let the pane and the Tag select shrink to the panel instead of
+   pushing it (and the page) sideways; the chosen label is cut inside the
+   select, while the opened list still shows every option in full. */
+#suggest-view {
+  min-width: 0;
+}
+
+#suggest-view .catalogue-controls {
+  min-width: 0;
+}
+
+#suggest-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .suggest-list {
   flex: 1;
   min-height: 0;
