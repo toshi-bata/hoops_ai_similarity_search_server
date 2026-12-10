@@ -4,6 +4,25 @@
 // A suggestion is one row of GET /similarity/index/{name}/tag-suggestions:
 // { file_id, name, kind, tags, source_file_id, source_name, similarity, status }.
 
+// A long upload path split for a tail-first caption: the file name, and the
+// one parent folder to show before it ('…/' marks folders left out). The view
+// drops the folder when the two do not fit, so the name is never the part cut.
+// Both '/' and '\' separate folders, as recorded paths come from either OS.
+export function pathLabelParts(path) {
+  const segments = String(path == null ? '' : path).split(/[\\/]+/).filter(Boolean);
+  const file = segments.length ? segments[segments.length - 1] : '';
+  if (segments.length < 2) return { dir: '', file };
+  const parent = `${segments[segments.length - 2]}/`;
+  return { dir: segments.length > 2 ? `\u2026/${parent}` : parent, file };
+}
+
+// A threshold as given: 0.999 stays '0.999' and 0.85 '0.85', with no rounding
+// and no padding zeros (unlike toFixed).
+export function formatThreshold(value) {
+  const n = Number(value);
+  return value !== null && value !== '' && Number.isFinite(n) ? String(n) : '';
+}
+
 // The key a suggestion is grouped by: the exact tag set it would assign, in
 // the source's own order, so "nut, M6" and "M6" are separate groups.
 export function suggestionGroupKey(suggestion) {

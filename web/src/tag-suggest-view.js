@@ -20,6 +20,8 @@ import {
   initiallyChecked,
   groupCheckState,
   adoptItems,
+  pathLabelParts,
+  formatThreshold,
 } from './tag-suggest-model.js';
 
 const $ = (id) => document.getElementById(id);
@@ -73,7 +75,26 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     // A part registered without a thumbnail still has a row to decide on.
     img.addEventListener('error', () => img.classList.add('missing'), { once: true });
     const caption = document.createElement('figcaption');
-    caption.textContent = name || `${fileId.slice(0, 12)}\u2026`;
+    if (name) {
+      // Tail first: the file name, then '…/parent/' to its left while both
+      // fit. The spans are in reverse order so that, in the CSS row-reverse
+      // wrap, the folder is what moves to the clipped second line.
+      const { dir, file } = pathLabelParts(name);
+      const fileEl = document.createElement('span');
+      fileEl.className = 'suggest-file';
+      fileEl.textContent = file || name;
+      caption.append(fileEl);
+      if (dir) {
+        const dirEl = document.createElement('span');
+        dirEl.className = 'suggest-dir';
+        dirEl.textContent = dir;
+        caption.append(dirEl);
+      }
+      caption.title = name;
+    } else {
+      caption.textContent = `${fileId.slice(0, 12)}\u2026`;
+      caption.title = fileId;
+    }
     fig.append(img, caption);
     if (onOpenPart) fig.addEventListener('dblclick', () => onOpenPart(fileId, name));
     return fig;
@@ -159,8 +180,8 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
   function describe(payload) {
     const s = payload.summary || {};
     return (
-      `${s.accept || 0} accept (\u2265 ${Number(payload.accept).toFixed(2)}), ` +
-      `${s.review || 0} review (\u2265 ${Number(payload.review).toFixed(2)}) ` +
+      `${s.accept || 0} accept (\u2265 ${formatThreshold(payload.accept)}), ` +
+      `${s.review || 0} review (\u2265 ${formatThreshold(payload.review)}) ` +
       `of ${s.untagged || 0} untagged file(s); ${s.below_review || 0} below review` +
       (s.no_source ? `, ${s.no_source} with no tagged file of their kind` : '') +
       `. Profile: ${payload.profile}.` +

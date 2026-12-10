@@ -47,7 +47,7 @@ class WebTagSuggestModelTests(unittest.TestCase):
             path.write_text(driver, encoding="utf-8")
             result = subprocess.run(
                 [_node(), str(path)],
-                capture_output=True, text=True, timeout=60, check=False,
+                capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -83,6 +83,23 @@ class WebTagSuggestModelTests(unittest.TestCase):
             {"file_id": "b", "tags": ["nut", "M6"], "source_file_id": "s2", "similarity": 0.95},
             {"file_id": "d", "tags": ["M6"], "source_file_id": "s3", "similarity": 0.925},
         ])
+
+    def test_path_label_keeps_the_file_name_and_one_parent(self):
+        out = self.run_js(
+            "return ['mechcad/parts/bracket/863.stp', 'C:\\\\data\\\\bracket\\\\863.stp', "
+            "'bracket/863.stp', '863.stp', ''].map(m.pathLabelParts);"
+        )
+        self.assertEqual(out, [
+            {"dir": "\u2026/bracket/", "file": "863.stp"},
+            {"dir": "\u2026/bracket/", "file": "863.stp"},
+            {"dir": "bracket/", "file": "863.stp"},
+            {"dir": "", "file": "863.stp"},
+            {"dir": "", "file": ""},
+        ])
+
+    def test_thresholds_are_shown_as_given(self):
+        out = self.run_js("return [0.999, 0.85, 0.8, '0.92', null, 'x'].map(m.formatThreshold);")
+        self.assertEqual(out, ["0.999", "0.85", "0.8", "0.92", "", ""])
 
 
 if __name__ == "__main__":

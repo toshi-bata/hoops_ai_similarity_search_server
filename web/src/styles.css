@@ -2784,11 +2784,33 @@ body {
   visibility: hidden;
 }
 
+/* Tail first. The spans arrive as [file][…/parent/] and are laid out
+   right-to-left from the left edge, so they read "…/parent/file". When both
+   do not fit, the folder wraps onto a second line that the fixed height clips,
+   leaving the file name alone; a name longer than the box is cut at its end. */
 .suggest-thumb figcaption {
+  display: flex;
+  flex-direction: row-reverse;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  height: 1.4em;
+  line-height: 1.4em;
+  overflow: hidden;
+}
+
+.suggest-thumb figcaption > span {
+  white-space: nowrap;
+}
+
+.suggest-file {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.suggest-dir {
+  color: var(--muted);
 }
 
 .suggest-arrow {
