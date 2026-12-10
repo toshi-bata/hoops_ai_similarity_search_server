@@ -762,15 +762,28 @@ class TagSuggestion(BaseModel):
     status: Literal["accept", "review"]
 
 
+class TagSuggestionTagCount(BaseModel):
+    tag: str
+    accept: int
+    review: int
+
+
 class TagSuggestionSummary(BaseModel):
     untagged: int = Field(description="Untagged files of the requested kind.")
     tagged: int = Field(description="Tagged files of the requested kind (the sources).")
-    accept: int = Field(description="Suggestions at or above accept.")
-    review: int = Field(description="Suggestions from review up to accept.")
+    accept: int = Field(description="Suggestions at or above accept (of the requested tag, when one is given).")
+    review: int = Field(description="Suggestions from review up to accept (of the requested tag, when one is given).")
     below_review: int = Field(description="Untagged files whose best match is below review (not listed).")
     no_source: int = Field(description="Untagged files with no tagged file of their kind.")
     returned: int
     truncated: bool = Field(description="True when limit cut the list short.")
+    by_tag: list[TagSuggestionTagCount] = Field(
+        [],
+        description=(
+            "Accept/review counts per suggested tag, most first. Ignores the "
+            "tag filter; a suggestion with several tags counts under each."
+        ),
+    )
 
 
 class TagSuggestionsResponse(BaseModel):
@@ -779,6 +792,7 @@ class TagSuggestionsResponse(BaseModel):
     accept: float
     review: float
     kind: str
+    tag: Optional[str] = Field(None, description="The tag filter applied, if any.")
     summary: TagSuggestionSummary
     suggestions: list[TagSuggestion]
 
@@ -2532,6 +2546,13 @@ def get_index_tag_suggestions(
         "any", description="Which untagged files to list. A file is only matched against tagged files of its own kind."
     ),
     limit: int = Query(5000, ge=1, le=100000, description="Most suggestions to return; the summary counts them all."),
+    tag: Optional[str] = Query(
+        None,
+        description=(
+            "Only the suggestions that would assign this tag (exact name). "
+            "summary.by_tag still counts every tag."
+        ),
+    ),
 ):
     """Offer each untagged file the tags of its most similar tagged file.
 
@@ -2546,7 +2567,7 @@ def get_index_tag_suggestions(
     _validate_name_or_raise(name)
     try:
         result = tag_suggest.compute_tag_suggestions(
-            name, accept=accept, review=review, kind=kind, limit=limit
+            name, accept=accept, review=review, kind=kind, limit=limit, tag=tag
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

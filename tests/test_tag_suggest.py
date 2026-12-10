@@ -188,7 +188,35 @@ class TestComputeSuggestions(_SuggestBase):
         self.assertEqual(out["summary"], {
             "untagged": 4, "tagged": 3, "accept": 2, "review": 1,
             "below_review": 1, "no_source": 0, "returned": 3, "truncated": False,
+            "by_tag": [
+                {"tag": "M6", "accept": 0, "review": 1},
+                {"tag": "bolt", "accept": 1, "review": 0},
+                {"tag": "gearbox", "accept": 1, "review": 0},
+                {"tag": "nut", "accept": 0, "review": 1},
+            ],
         })
+        self.assertIsNone(out["tag"])
+
+    def test_tag_filter_keeps_by_tag_for_every_tag(self):
+        out = tag_suggest.compute_tag_suggestions(self.NAME, tag="M6")
+        self.assertEqual(out["tag"], "M6")
+        # Only U2 would get M6 (with nut); the counts follow the filter.
+        self.assertEqual([s["file_id"] for s in out["suggestions"]], [U2])
+        self.assertEqual(out["suggestions"][0]["tags"], ["nut", "M6"])
+        summary = out["summary"]
+        self.assertEqual((summary["accept"], summary["review"], summary["returned"]), (0, 1, 1))
+        self.assertEqual(summary["untagged"], 4)
+        # by_tag ignores the filter, so the other tags stay selectable.
+        self.assertEqual([row["tag"] for row in summary["by_tag"]],
+                         ["M6", "bolt", "gearbox", "nut"])
+        # An exact name: a tag nobody would get lists nothing; '' means no filter.
+        self.assertEqual(tag_suggest.compute_tag_suggestions(self.NAME, tag="m6")["suggestions"], [])
+        self.assertEqual(len(tag_suggest.compute_tag_suggestions(self.NAME, tag="")["suggestions"]), 3)
+
+    def test_by_tag_orders_by_count(self):
+        self.write_tags({T1: ["bolt"], T2: ["bolt", "M6"], TA: ["gearbox"]})
+        out = tag_suggest.compute_tag_suggestions(self.NAME)
+        self.assertEqual(out["summary"]["by_tag"][0], {"tag": "bolt", "accept": 1, "review": 1})
 
     def test_v3_profile_defaults(self):
         with patch.object(score_profile, "_current_checkpoint_name",
@@ -319,6 +347,13 @@ class TestEndpoints(_SuggestBase):
         self.assertTrue(resp.headers["ETag"].startswith('"'))
         again = self.client.get(self.url("")).json()
         self.assertEqual([s["file_id"] for s in again["suggestions"]], [U2])
+
+    def test_tag_query(self):
+        body = self.client.get(self.url("?tag=bolt")).json()
+        self.assertEqual(body["tag"], "bolt")
+        self.assertEqual([s["file_id"] for s in body["suggestions"]], [U1])
+        self.assertEqual(len(body["summary"]["by_tag"]), 4)
+        self.assertIsNone(self.client.get(self.url("")).json()["tag"])
 
     def test_errors(self):
         self.assertEqual(self.client.get(

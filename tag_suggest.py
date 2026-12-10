@@ -163,12 +163,29 @@ def _display_name(file_id: str, paths: dict, filemeta: dict) -> Optional[str]:
     return (filemeta.get(file_id) or {}).get("filename")
 
 
+def _tag_counts(listed: list[tuple[str, str, str, float]], tags_map: dict, accept: float) -> list[dict[str, Any]]:
+    """Accept/review counts per tag the listed suggestions would assign.
+
+    A suggestion with several tags counts once under each. Most suggestions
+    first, then by tag name, so it can be offered as a filter as it stands.
+    """
+    counts: dict[str, list[int]] = {}
+    for _fid, _kind, source, sim in listed:
+        for tag in tags_map.get(source, []):
+            pair = counts.setdefault(tag, [0, 0])
+            pair[0 if sim >= accept else 1] += 1
+    rows = [{"tag": t, "accept": a, "review": r} for t, (a, r) in counts.items()]
+    rows.sort(key=lambda row: (-(row["accept"] + row["review"]), row["tag"]))
+    return rows
+
+
 def compute_tag_suggestions(
     name: str,
     accept: Optional[float] = None,
     review: Optional[float] = None,
     kind: str = "any",
     limit: Optional[int] = None,
+    tag: Optional[str] = None,
 ) -> dict[str, Any]:
     """Suggestions for the untagged files of an index, highest similarity first.
 
@@ -176,12 +193,18 @@ def compute_tag_suggestions(
     files are listed (``"part"``, ``"assembly"`` or ``"any"``); *limit* caps
     the list, and the summary always counts the whole population.
 
+    *tag* keeps only the suggestions that would assign that tag (exact name).
+    The summary's ``accept`` / ``review`` / ``returned`` / ``truncated`` then
+    count that tag's suggestions; ``by_tag`` always counts every tag, so a
+    client can offer the other tags while one is selected.
+
     Raises ``KeyError`` when the index does not exist, ``ValueError`` for
     thresholds in the wrong order, and ``tags.TagsFileError`` when tags.json
     cannot be read.
     """
     accept, review = resolve_thresholds(accept, review)
     kind = kind if kind in KINDS else "any"
+    tag = tag or None
     entry, tags_map, filemeta = _cached_matches(name)
 
     listed: list[tuple[str, str, str, float]] = []
@@ -195,6 +218,10 @@ def compute_tag_suggestions(
             below += 1
     no_source = sum(1 for _f, k in entry["no_source"] if kind in ("any", k))
     listed.sort(key=lambda m: (-m[3], m[0]))
+    by_tag = _tag_counts(listed, tags_map, accept)
+    n_untagged = below + len(listed) + no_source
+    if tag is not None:
+        listed = [m for m in listed if tag in tags_map.get(m[2], [])]
     n_accept = sum(1 for m in listed if m[3] >= accept)
     total = len(listed)
     if limit is not None and limit >= 0:
@@ -223,8 +250,9 @@ def compute_tag_suggestions(
         "accept": accept,
         "review": review,
         "kind": kind,
+        "tag": tag,
         "summary": {
-            "untagged": below + total + no_source,
+            "untagged": n_untagged,
             "tagged": sum(n for k, n in entry["tagged"].items() if kind in ("any", k)),
             "accept": n_accept,
             "review": total - n_accept,
@@ -232,6 +260,7 @@ def compute_tag_suggestions(
             "no_source": no_source,
             "returned": len(suggestions),
             "truncated": len(suggestions) < total,
+            "by_tag": by_tag,
         },
         "suggestions": suggestions,
     }

@@ -802,9 +802,17 @@ per request.
 
 Suggestions are grouped by the tag set they would assign. Each row shows the
 untagged file's thumbnail, the source's thumbnail, the similarity and the
-status. Accept rows start ticked and review rows unticked; each group has a box
-to tick all its rows. **Adopt checked** saves the ticked rows in one write and
-then computes the list again, because the newly tagged files can now lend their
+status. Under each thumbnail are two caption lines: the path (file name and
+parent folder; hover for the full path), then "untagged" on the left and the
+source's tags on the right, which are the tags adopting the row assigns.
+Double-click a thumbnail to open the part in the viewer. Accept rows start
+ticked and review rows unticked; each group has a box to tick all its rows.
+
+The **Tag** list narrows the view to one tag, listed as "tag (accept / review)"
+with the most suggestions first. Ticks survive switching tags, but
+**Adopt checked** (and its count) covers only the ticked rows on screen.
+**Adopt checked** saves those rows in one write and then computes the list
+again, because the newly tagged files can now lend their
 tags to files that had no close match before. As in the Catalogue, nothing is
 computed until **Reload** is pressed.
 
@@ -1263,9 +1271,12 @@ DELETE /similarity/tag-vocabulary/{tag}                    # drop a name (parts 
 ```
 
 `tag-suggestions` takes `accept` / `review` (default: the score profile's
-values), `kind` (`any`, `part` or `assembly`; default `any`) and `limit`
-(default 5000). It returns a summary and the rows at or above `review`,
-highest similarity first; see [Tag suggestions](#tag-suggestions). `adopt`
+values), `kind` (`any`, `part` or `assembly`; default `any`), `tag` (only
+the rows that would assign this tag; exact match) and `limit` (default 5000).
+It returns a summary and the rows at or above `review`, highest similarity
+first. `summary.by_tag` lists `{tag, accept, review}` for every tag whatever
+`tag` is, while the summary's `accept`, `review`, `returned` and `truncated`
+follow the filter; see [Tag suggestions](#tag-suggestions). `adopt`
 takes `{"items": [{"file_id", "tags", "source_file_id", "similarity"}]}`,
 honours `If-Match` like the other tag writes, and returns `updated` and the
 `skipped` files with a reason (`already_tagged`, `not_registered`).

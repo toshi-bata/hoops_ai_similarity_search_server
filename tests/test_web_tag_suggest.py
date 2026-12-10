@@ -84,6 +84,32 @@ class WebTagSuggestModelTests(unittest.TestCase):
             {"file_id": "d", "tags": ["M6"], "source_file_id": "s3", "similarity": 0.925},
         ])
 
+    def test_tag_counts_match_the_server_by_tag_shape(self):
+        out = self.run_js("return m.tagCounts(rows).map((r) => [r, m.tagOptionLabel(r)]);")
+        # Most suggestions first, then by name; a row with two tags counts under each.
+        self.assertEqual(out, [
+            [{"tag": "M6", "accept": 1, "review": 1}, "M6 (1 / 1)"],
+            [{"tag": "bolt", "accept": 1, "review": 1}, "bolt (1 / 1)"],
+            [{"tag": "nut", "accept": 1, "review": 0}, "nut (1 / 0)"],
+        ])
+
+    def test_filter_by_tag(self):
+        out = self.run_js(
+            "return ['M6', 'nut', 'washer', ''].map((t) => "
+            "m.filterByTag(rows, t).map((s) => s.file_id));"
+        )
+        self.assertEqual(out, [["b", "d"], ["b"], [], ["a", "b", "c", "d"]])
+
+    def test_adopt_sends_only_the_ticked_rows_shown(self):
+        out = self.run_js(
+            "const ticked = new Set(['a', 'b', 'd']);\n"
+            "return [m.visibleAdoptItems(rows, ticked, 'M6').map((i) => i.file_id), "
+            "m.visibleAdoptItems(rows, ticked, 'bolt').map((i) => i.file_id), "
+            "m.visibleAdoptItems(rows, ticked, '').map((i) => i.file_id)];"
+        )
+        # 'a' is ticked but hidden under M6, so it is not sent.
+        self.assertEqual(out, [["b", "d"], ["a"], ["a", "b", "d"]])
+
     def test_path_label_keeps_the_file_name_and_one_parent(self):
         out = self.run_js(
             "return ['mechcad/parts/bracket/863.stp', 'C:\\\\data\\\\bracket\\\\863.stp', "

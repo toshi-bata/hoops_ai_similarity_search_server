@@ -805,10 +805,11 @@ export function deleteTag(name, tag, { confirm = false, ifMatch, clientId } = {}
 // review, kind, summary, suggestions: [{ file_id, name, kind, tags,
 // source_file_id, source_name, similarity, status }] }. Each untagged file is
 // offered the tags of its most similar tagged file. accept / review left
-// undefined fall back to the server's score profile.
-export function getTagSuggestions(name, { accept, review, kind, limit } = {}) {
+// undefined fall back to the server's score profile. tag keeps only the rows
+// that would assign it; summary.by_tag counts every tag either way.
+export function getTagSuggestions(name, { accept, review, kind, limit, tag } = {}) {
   return request(`/similarity/index/${encodeURIComponent(name)}/tag-suggestions`, {
-    query: { accept, review, kind, limit },
+    query: { accept, review, kind, limit, tag },
   });
 }
 

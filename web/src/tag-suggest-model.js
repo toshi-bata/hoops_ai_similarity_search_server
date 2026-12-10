@@ -85,3 +85,41 @@ export function adoptItems(suggestions, checked) {
   }
   return items;
 }
+
+// Accept/review counts per tag the suggestions would assign, as the server's
+// summary.by_tag: a row with several tags counts under each; most first, then
+// by name. Used when the server is older and sends no by_tag.
+export function tagCounts(suggestions) {
+  const counts = new Map();
+  for (const s of Array.isArray(suggestions) ? suggestions : []) {
+    if (!s || !Array.isArray(s.tags)) continue;
+    for (const tag of s.tags) {
+      const row = counts.get(tag) || { tag, accept: 0, review: 0 };
+      if (s.status === 'accept') row.accept += 1;
+      else row.review += 1;
+      counts.set(tag, row);
+    }
+  }
+  return [...counts.values()].sort(
+    (a, b) => b.accept + b.review - (a.accept + a.review) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0),
+  );
+}
+
+// "bolt (12 / 3)": a Tag filter entry, accept count then review count.
+export function tagOptionLabel(row) {
+  return `${row.tag} (${row.accept} / ${row.review})`;
+}
+
+// The rows that would assign *tag* (exact name); every row when tag is empty.
+export function filterByTag(suggestions, tag) {
+  const rows = Array.isArray(suggestions) ? suggestions : [];
+  if (!tag) return rows;
+  return rows.filter((s) => s && Array.isArray(s.tags) && s.tags.includes(tag));
+}
+
+// What Adopt sends while a tag is selected: the ticked rows that are shown.
+// A ticked row hidden by the filter keeps its tick but is not sent, so the
+// button never writes tags the user cannot see.
+export function visibleAdoptItems(suggestions, checked, tag) {
+  return adoptItems(filterByTag(suggestions, tag), checked);
+}

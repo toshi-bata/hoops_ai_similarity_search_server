@@ -2752,31 +2752,40 @@ body {
   white-space: nowrap;
 }
 
+/* checkbox | untagged | source | score. The two thumbnail columns are at
+   most 144 px and shrink with the panel; the images keep 4:3 inside them. */
 .suggest-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 0 4px 20px;
+  grid-template-columns: auto minmax(0, 144px) minmax(0, 144px) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 6px 0 6px 20px;
   font-size: 11px;
+}
+
+.suggest-row > input[type='checkbox'] {
+  margin-top: 4px;
 }
 
 .suggest-thumb {
   margin: 0;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
   cursor: zoom-in;
 }
 
 .suggest-thumb img {
-  flex: 0 0 auto;
-  width: 56px;
-  height: 56px;
+  display: block;
+  width: 100%;
+  max-width: 144px;
+  height: auto;
+  aspect-ratio: 4 / 3;
   object-fit: contain;
   background: var(--bg);
   border: 1px solid var(--border);
+  box-sizing: border-box;
 }
 
 /* No thumbnail was made for the part: keep the box so the rows line up. */
@@ -2784,11 +2793,15 @@ body {
   visibility: hidden;
 }
 
+.suggest-thumb figcaption {
+  min-width: 0;
+}
+
 /* Tail first. The spans arrive as [file][…/parent/] and are laid out
    right-to-left from the left edge, so they read "…/parent/file". When both
    do not fit, the folder wraps onto a second line that the fixed height clips,
    leaving the file name alone; a name longer than the box is cut at its end. */
-.suggest-thumb figcaption {
+.suggest-path {
   display: flex;
   flex-direction: row-reverse;
   flex-wrap: wrap;
@@ -2799,7 +2812,7 @@ body {
   overflow: hidden;
 }
 
-.suggest-thumb figcaption > span {
+.suggest-path > span {
   white-space: nowrap;
 }
 
@@ -2813,10 +2826,28 @@ body {
   color: var(--muted);
 }
 
-.suggest-arrow {
+/* Second caption line: "untagged" on the left, the source's tags on the
+   right -- the tags adopting would assign, so they stand out. */
+.suggest-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4em;
   color: var(--muted);
 }
 
+.suggest-sub.suggest-source-tags {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.suggest-score {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding-top: 4px;
+}
 .suggest-sim {
   font-variant-numeric: tabular-nums;
 }

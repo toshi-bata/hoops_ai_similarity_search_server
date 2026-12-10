@@ -542,11 +542,12 @@
             <input id="suggest-accept" type="number" min="0" max="1" step="0.01" />
             <label for="suggest-review" title="Similarity below which nothing is listed">Review &ge;</label>
             <input id="suggest-review" type="number" min="0" max="1" step="0.01" />
-            <label for="suggest-kind">Kind</label>
-            <select id="suggest-kind">
-              <option value="any" selected>Any</option>
-              <option value="part">Part</option>
-              <option value="assembly">Assembly</option>
+            <!-- Filled from summary.by_tag after Reload: "tag (accept / review)",
+                 most first. Narrowing to one tag is a client-side filter of the
+                 list already loaded; Adopt then sends only the rows shown. -->
+            <label for="suggest-tag">Tag</label>
+            <select id="suggest-tag">
+              <option value="" selected>All tags</option>
             </select>
             <button id="suggest-reload" type="button">Reload</button>
             <button id="suggest-adopt" type="button" disabled>Adopt checked (0)</button>

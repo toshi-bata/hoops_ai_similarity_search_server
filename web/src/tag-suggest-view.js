@@ -3,11 +3,14 @@
 // Each untagged file is offered the tags of its most similar tagged file
 // (GET /similarity/index/{name}/tag-suggestions; see tag_suggest.py). Rows are
 // grouped by the tag set they would assign; every row shows the untagged
-// file's thumbnail, the source's thumbnail, the similarity and the status.
-// 'accept' rows start ticked and 'review' rows unticked. Adopt saves the
-// ticked rows in one request and then fetches the list again, because the
-// newly tagged files are sources from then on and can reach files that had
-// no close match before.
+// file's thumbnail, the source's thumbnail with the tags adopting would copy,
+// the similarity and the status. 'accept' rows start ticked and 'review' rows
+// unticked. Adopt saves the ticked rows in one request and then fetches the
+// list again, because the newly tagged files are sources from then on and can
+// reach files that had no close match before.
+//
+// The Tag filter narrows the list to the rows that would assign one tag. Ticks
+// survive a change of filter, but Adopt only sends the rows on screen.
 //
 // Like the Catalogue, nothing is fetched on entering the tab: Reload asks.
 
@@ -19,9 +22,12 @@ import {
   groupSuggestions,
   initiallyChecked,
   groupCheckState,
-  adoptItems,
   pathLabelParts,
   formatThreshold,
+  tagCounts,
+  tagOptionLabel,
+  filterByTag,
+  visibleAdoptItems,
 } from './tag-suggest-model.js';
 
 const $ = (id) => document.getElementById(id);
@@ -32,10 +38,20 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
   let busy = false;
   let thresholdsTouched = false;
   let loadedFor = null;
+  // The Tag filter: '' for all tags. When the full list came back truncated,
+  // the rows of the selected tag are fetched on their own (loadedTag) so the
+  // filter never shows a tag's rows partially.
+  let selectedTag = '';
+  let loadedTag = null;
+  let fullTruncated = false;
+  let tagTruncated = false;
+  let byTag = [];
+  let lastPayload = null;
 
   const list = $('suggest-list');
   const acceptInput = $('suggest-accept');
   const reviewInput = $('suggest-review');
+  const tagSelect = $('suggest-tag');
 
   function setNote(text) {
     const el = $('suggest-note');
@@ -50,12 +66,32 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
   function renderAdoptButton() {
     const button = $('suggest-adopt');
     if (!button) return;
-    button.textContent = `Adopt checked (${checked.size})`;
-    button.disabled = busy || checked.size === 0;
-    for (const id of ['suggest-reload', 'suggest-accept', 'suggest-review', 'suggest-kind']) {
+    const n = visibleAdoptItems(suggestions, checked, selectedTag).length;
+    button.textContent = `Adopt checked (${n})`;
+    button.disabled = busy || n === 0;
+    for (const id of ['suggest-reload', 'suggest-accept', 'suggest-review', 'suggest-tag']) {
       const el = $(id);
       if (el) el.disabled = busy;
     }
+  }
+
+  // "All tags" plus every tag with suggestions, most first. The selection is
+  // kept while its tag still has suggestions.
+  function renderTagSelect() {
+    if (!tagSelect) return;
+    if (selectedTag && !byTag.some((row) => row.tag === selectedTag)) selectedTag = '';
+    const all = document.createElement('option');
+    all.value = '';
+    all.textContent = 'All tags';
+    const options = [all];
+    for (const row of byTag) {
+      const option = document.createElement('option');
+      option.value = row.tag;
+      option.textContent = tagOptionLabel(row);
+      options.push(option);
+    }
+    tagSelect.replaceChildren(...options);
+    tagSelect.value = selectedTag;
   }
 
   function syncGroupBox(box, group) {
@@ -64,7 +100,9 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     box.indeterminate = stateNow === 'some';
   }
 
-  function figure(name, fileId, label) {
+  // A thumbnail with a two-line caption: the tail-first path, then *sub*
+  // (what the file is in this row: "untagged", or the source's tags).
+  function figure(name, fileId, label, sub, subTitle) {
     const fig = document.createElement('figure');
     fig.className = 'suggest-thumb';
     fig.title = `${label}: ${name || fileId}\nDouble-click to open in the viewer.`;
@@ -75,6 +113,8 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     // A part registered without a thumbnail still has a row to decide on.
     img.addEventListener('error', () => img.classList.add('missing'), { once: true });
     const caption = document.createElement('figcaption');
+    const pathEl = document.createElement('div');
+    pathEl.className = 'suggest-path';
     if (name) {
       // Tail first: the file name, then '…/parent/' to its left while both
       // fit. The spans are in reverse order so that, in the CSS row-reverse
@@ -83,18 +123,23 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
       const fileEl = document.createElement('span');
       fileEl.className = 'suggest-file';
       fileEl.textContent = file || name;
-      caption.append(fileEl);
+      pathEl.append(fileEl);
       if (dir) {
         const dirEl = document.createElement('span');
         dirEl.className = 'suggest-dir';
         dirEl.textContent = dir;
-        caption.append(dirEl);
+        pathEl.append(dirEl);
       }
-      caption.title = name;
+      pathEl.title = name;
     } else {
-      caption.textContent = `${fileId.slice(0, 12)}\u2026`;
-      caption.title = fileId;
+      pathEl.textContent = `${fileId.slice(0, 12)}\u2026`;
+      pathEl.title = fileId;
     }
+    const subEl = document.createElement('div');
+    subEl.className = 'suggest-sub';
+    subEl.textContent = sub;
+    subEl.title = subTitle || sub;
+    caption.append(pathEl, subEl);
     fig.append(img, caption);
     if (onOpenPart) fig.addEventListener('dblclick', () => onOpenPart(fileId, name));
     return fig;
@@ -111,22 +156,26 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
       else checked.delete(s.file_id);
       onToggle();
     });
-    const arrow = document.createElement('span');
-    arrow.className = 'suggest-arrow';
-    arrow.textContent = '\u2190';
+    const score = document.createElement('div');
+    score.className = 'suggest-score';
     const sim = document.createElement('span');
     sim.className = 'suggest-sim';
     sim.textContent = Number(s.similarity).toFixed(4);
     const status = document.createElement('span');
     status.className = 'suggest-status';
     status.textContent = s.status;
+    score.append(sim, status);
+    const tagsText = (Array.isArray(s.tags) ? s.tags : []).join(', ');
+    const source = figure(
+      s.source_name, s.source_file_id, 'Tagged source',
+      tagsText, `Adopting assigns: ${tagsText}`,
+    );
+    source.querySelector('.suggest-sub').classList.add('suggest-source-tags');
     row.append(
       box,
-      figure(s.name, s.file_id, 'Untagged'),
-      arrow,
-      figure(s.source_name, s.source_file_id, 'Tagged source'),
-      sim,
-      status,
+      figure(s.name, s.file_id, 'Untagged', 'untagged'),
+      source,
+      score,
     );
     return { row, box };
   }
@@ -134,7 +183,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
   function render() {
     if (!list) return;
     list.replaceChildren();
-    for (const group of groupSuggestions(suggestions)) {
+    for (const group of groupSuggestions(filterByTag(suggestions, selectedTag))) {
       const section = document.createElement('details');
       section.className = 'suggest-group';
       section.open = true;
@@ -177,15 +226,31 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     renderAdoptButton();
   }
 
-  function describe(payload) {
+  // The note under the controls. With a tag selected, the accept/review
+  // counts are that tag's (from by_tag); the rest describes the whole index.
+  function describe() {
+    const payload = lastPayload || {};
     const s = payload.summary || {};
+    let accept = s.accept || 0;
+    let review = s.review || 0;
+    if (selectedTag) {
+      const row = byTag.find((r) => r.tag === selectedTag);
+      accept = row ? row.accept : 0;
+      review = row ? row.review : 0;
+    }
+    let tail = '';
+    if (selectedTag ? loadedTag === selectedTag && tagTruncated : fullTruncated) {
+      tail = ` Showing the first ${suggestions.length}.`;
+      if (!selectedTag) tail += ' Pick a tag to list all of its suggestions.';
+    }
     return (
-      `${s.accept || 0} accept (\u2265 ${formatThreshold(payload.accept)}), ` +
-      `${s.review || 0} review (\u2265 ${formatThreshold(payload.review)}) ` +
+      (selectedTag ? `Tag "${selectedTag}": ` : '') +
+      `${accept} accept (\u2265 ${formatThreshold(payload.accept)}), ` +
+      `${review} review (\u2265 ${formatThreshold(payload.review)}) ` +
       `of ${s.untagged || 0} untagged file(s); ${s.below_review || 0} below review` +
       (s.no_source ? `, ${s.no_source} with no tagged file of their kind` : '') +
       `. Profile: ${payload.profile}.` +
-      (s.truncated ? ` Showing the first ${s.returned}.` : '')
+      tail
     );
   }
 
@@ -201,18 +266,34 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
       setNote('Review must not be higher than Accept.');
       return;
     }
-    const kindEl = $('suggest-kind');
     busy = true;
     renderAdoptButton();
     setNote('Computing suggestions\u2026');
     try {
-      const payload = await withLoading(() =>
-        api.getTagSuggestions(name, {
-          accept, review, kind: kindEl ? kindEl.value : 'any',
-        }),
-      );
+      // Kind stays 'any' (the server default): tagged assemblies are rare, so
+      // the filter that helps is the tag one.
+      const payload = await withLoading(() => api.getTagSuggestions(name, { accept, review }));
       if (getIndexName() !== name) return;
-      suggestions = Array.isArray(payload.suggestions) ? payload.suggestions : [];
+      lastPayload = payload;
+      const summary = payload.summary || {};
+      fullTruncated = Boolean(summary.truncated);
+      const rows = Array.isArray(payload.suggestions) ? payload.suggestions : [];
+      byTag = Array.isArray(summary.by_tag) ? summary.by_tag : tagCounts(rows);
+      renderTagSelect();
+      suggestions = rows;
+      loadedTag = null;
+      tagTruncated = false;
+      if (fullTruncated && selectedTag) {
+        // The full list was cut short: fetch the selected tag's rows alone,
+        // at the thresholds the server just resolved.
+        const one = await withLoading(() => api.getTagSuggestions(name, {
+          accept: payload.accept, review: payload.review, tag: selectedTag,
+        }));
+        if (getIndexName() !== name) return;
+        suggestions = Array.isArray(one.suggestions) ? one.suggestions : [];
+        loadedTag = selectedTag;
+        tagTruncated = Boolean(one.summary && one.summary.truncated);
+      }
       checked = initiallyChecked(suggestions);
       loadedFor = name;
       if (!thresholdsTouched) {
@@ -220,7 +301,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
         if (reviewInput) reviewInput.value = String(payload.review);
       }
       render();
-      setNote(suggestions.length ? describe(payload) : `No suggestions. ${describe(payload)}`);
+      setNote(suggestions.length ? describe() : `No suggestions. ${describe()}`);
     } catch (err) {
       clear('');
       setNote(`Could not compute suggestions: ${err && err.message ? err.message : err}`);
@@ -233,7 +314,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
   async function adopt() {
     const name = getIndexName();
     if (!name || name !== loadedFor) return;
-    const items = adoptItems(suggestions, checked);
+    const items = visibleAdoptItems(suggestions, checked, selectedTag);
     if (!items.length) return;
     busy = true;
     renderAdoptButton();
@@ -274,6 +355,12 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
     suggestions = [];
     checked = new Set();
     loadedFor = null;
+    loadedTag = null;
+    fullTruncated = false;
+    tagTruncated = false;
+    lastPayload = null;
+    byTag = [];
+    renderTagSelect();
     if (list) list.replaceChildren();
     renderAdoptButton();
     setNote(note || 'Press Reload to compute suggestions for this index.');
@@ -294,6 +381,20 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted } = {
   if (reload) reload.addEventListener('click', () => { load().catch(() => {}); });
   const adoptButton = $('suggest-adopt');
   if (adoptButton) adoptButton.addEventListener('click', () => { adopt().catch(() => {}); });
+  if (tagSelect) {
+    tagSelect.addEventListener('change', () => {
+      selectedTag = tagSelect.value;
+      if (!loadedFor) return;
+      // The whole list is at hand: filter it here and keep every tick. When
+      // it was cut short, the tag's rows are fetched instead.
+      if (fullTruncated) {
+        load().catch(() => {});
+        return;
+      }
+      render();
+      setNote(describe());
+    });
+  }
   applyDefaults();
   clear();
 
