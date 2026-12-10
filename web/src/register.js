@@ -19,6 +19,7 @@ import * as api from './api.js';
 import { ApiError } from './api.js';
 import { sha256Hex } from './hash.js';
 import { isCadFile } from './cad-extensions.js';
+import { describeJobProgress } from './register-progress.js';
 
 // Files per upload-batch request. Keeps each multipart request bounded on a
 // large folder while still amortising the per-request overhead.
@@ -79,6 +80,8 @@ export function createRegister({ getIndexName, onJobComplete }) {
   // The followed job's Pass 1 file count, remembered so Pass 2 (whose total is
   // only the retry set) can size its own stretch of the bar. Reset per job.
   let pass1Total = 0;
+  // Pass 2 has reached inference (see describeJobProgress). Reset per job.
+  let pass2Inference = false;
 
   function clamp01(x) {
     return Math.max(0, Math.min(1, x));
@@ -594,55 +597,16 @@ export function createRegister({ getIndexName, onJobComplete }) {
 
   // -- Polling --------------------------------------------------------------
 
+  // The numbers and text come from describeJobProgress (register-progress.js);
+  // this draws them and keeps its per-job state for the next poll.
   function renderProgress(job) {
-    const p = job.progress || {};
-    const total = p.total || 0;
-    const done = p.done || 0;
-    // Until the SDK reports a total the job is still starting up (queued or
-    // spinning up its workers): hold the bar at the job's start point and sweep
-    // the indeterminate stripe so this stretch does not look frozen.
-    const started = total > 0;
-    const retrying = p.phase === 'retry';
-    // hoops_ai 1.2's "heavy" phase retries the files of failed packs one by
-    // one; its bar counts against phase_total (those files), not the job's
-    // total. The bar shows the files settled so far -- everything outside the
-    // retry set plus the retried ones -- so it does not drop back to done/total.
-    const phaseTotal = p.phase_total || 0;
-    const heavy = !retrying && p.phase === 'heavy' && phaseTotal > 0;
-    // hoops_ai 1.2 reads every file before it runs inference ('Embedding
-    // bodies'), whose counters are batches rather than files: the file part of
-    // the bar is complete and the text carries the batch count.
-    const inference = !retrying && p.phase === 'inference';
-    let fraction = started ? clamp01(done / total) : 0;
-    if (started && heavy) fraction = clamp01((total - phaseTotal + done) / total);
-    if (started && inference) fraction = 1;
-    // Max, not assignment: a poll landing between the server's set_total() for
-    // Pass 2 and its phase switch would otherwise take the retry count.
-    if (started && !retrying) pass1Total = Math.max(pass1Total, total);
-    // Pass 2 gets its own stretch at the end of the bar instead of redrawing
-    // over Pass 1's: Pass 1 is complete by definition once Pass 2 runs, so it
-    // keeps a share weighted by file count (all of Pass 1 against the retry
-    // set), and the retry fills the rest by done/total. A job followed only
-    // from Pass 2 on never showed its Pass 1 total; it splits the bar in half.
-    let pass1End = null;
-    let overall = embedBase + fraction * embedSpan;
-    if (retrying) {
-      const share = pass1Total > 0 && started ? pass1Total / (pass1Total + total) : 0.5;
-      pass1End = embedBase + share * embedSpan;
-      overall = pass1End + (started ? clamp01(done / total) : 0) * (1 - share) * embedSpan;
-    }
-    const indeterminate = !started && !TERMINAL.has(job.status);
-    let count = `${done} / ${total}`;
-    if (heavy) count = `${done} / ${phaseTotal} (retrying files from failed packs)`;
-    if (inference) count = `${p.phase_done || 0} / ${phaseTotal} batches`;
-    const bits = [
-      `${job.status}`,
-      retrying ? `Pass 2: retrying ${total} timed-out file(s)` : `phase: ${p.phase || '-'}`,
-      count,
-    ];
-    if (p.errors) bits.push(`${p.errors} error(s)`);
-    if (p.heavy) bits.push(`${p.heavy} heavy`);
-    setOverall(overall, bits.join('  \u00b7  '), { indeterminate, showCancel: true });
+    const view = describeJobProgress(job.progress, job.status, {
+      embedBase, embedSpan, pass1Total, pass2Inference,
+    });
+    pass1Total = view.pass1Total;
+    pass2Inference = view.pass2Inference;
+    const { overall, pass1End, indeterminate } = view;
+    setOverall(overall, view.text, { indeterminate, showCancel: true });
     setPass2Split(pass1End, overall);
     // Cancellation only bites before embedding starts; once running it may not
     // stop, so reflect that a request is already in flight.
@@ -653,6 +617,7 @@ export function createRegister({ getIndexName, onJobComplete }) {
   async function followJob(name, jobId, onSettled = null) {
     stopPolling();
     pass1Total = 0;
+    pass2Inference = false;
     cancelButton.dataset.jobId = jobId;
     const tick = async () => {
       let job;
