@@ -400,6 +400,10 @@
                A fourth list over the same index, so it belongs with the other
                three rather than on the map toolbar. -->
           <button id="mode-catalogue" type="button" class="mode-button">Catalogue</button>
+          <!-- Suggestions: the tags of the most similar tagged file, offered
+               for every untagged file. Next to the Catalogue because both are
+               ways of tagging many parts at once. -->
+          <button id="mode-suggest" type="button" class="mode-button">Suggestions</button>
         </div>
 
         <!-- Gallery: all registered parts (virtual scroll). -->
@@ -525,6 +529,30 @@
             <div id="catalogue-stats-body" class="catalogue-stats-body"></div>
           </details>
           <div id="catalogue-grid" class="gallery-grid"></div>
+        </div>
+
+        <!-- Suggestions: each untagged file with the tags of its most similar
+             tagged file (same kind), grouped by the tags it would get. Accept
+             and Review start from the server's score profile; 'accept' rows
+             are ticked, 'review' rows are not. Read on Reload only, like the
+             Catalogue. Adopt saves the ticked rows and reloads the list. -->
+        <div id="suggest-view" class="pane-view" hidden>
+          <div class="catalogue-controls">
+            <label for="suggest-accept" title="Similarity at or above which a suggestion is ticked">Accept &ge;</label>
+            <input id="suggest-accept" type="number" min="0" max="1" step="0.01" />
+            <label for="suggest-review" title="Similarity below which nothing is listed">Review &ge;</label>
+            <input id="suggest-review" type="number" min="0" max="1" step="0.01" />
+            <label for="suggest-kind">Kind</label>
+            <select id="suggest-kind">
+              <option value="any" selected>Any</option>
+              <option value="part">Part</option>
+              <option value="assembly">Assembly</option>
+            </select>
+            <button id="suggest-reload" type="button">Reload</button>
+            <button id="suggest-adopt" type="button" disabled>Adopt checked (0)</button>
+          </div>
+          <div id="suggest-note" class="catalogue-note"></div>
+          <div id="suggest-list" class="suggest-list"></div>
         </div>
 
         <!-- Properties, below the thumbnails (like the desktop sandbox): the

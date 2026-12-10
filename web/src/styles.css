@@ -2715,3 +2715,102 @@ body {
 .tile.catalogue-tagged {
   background: rgba(26, 127, 55, 0.12);
 }
+
+/* Suggestions tab ---------------------------------------------------------
+   One collapsible block per tag set; each row is the untagged file, an arrow,
+   the tagged file its tags come from, the similarity and the status. The
+   controls row and the note reuse the Catalogue's classes. */
+.suggest-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 12px;
+}
+
+.suggest-group {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 0;
+}
+
+.suggest-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.suggest-group-tags {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.suggest-group-count {
+  margin-left: auto;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.suggest-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 4px 20px;
+  font-size: 11px;
+}
+
+.suggest-thumb {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: zoom-in;
+}
+
+.suggest-thumb img {
+  flex: 0 0 auto;
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+/* No thumbnail was made for the part: keep the box so the rows line up. */
+.suggest-thumb img.missing {
+  visibility: hidden;
+}
+
+.suggest-thumb figcaption {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suggest-arrow {
+  color: var(--muted);
+}
+
+.suggest-sim {
+  font-variant-numeric: tabular-nums;
+}
+
+.suggest-status {
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+.suggest-row.status-accept .suggest-status {
+  background: rgba(26, 127, 55, 0.12);
+  color: #1a7f37;
+}
+
+.suggest-row.status-review .suggest-status {
+  background: rgba(154, 103, 0, 0.12);
+  color: #9a6700;
+}

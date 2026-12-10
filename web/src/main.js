@@ -27,6 +27,7 @@ import { createShapeMap } from './shape-map.js';
 import { createRegister } from './register.js';
 import { initViewportTheme } from './viewport-theme.js';
 import { setScoreProfile, scoreDefaults } from './score-profile.js';
+import { createTagSuggestions } from './tag-suggest-view.js';
 
 // The virtual-scroll Browse gallery for the current index (null until chosen).
 let gallery = null;
@@ -65,6 +66,8 @@ let mapMode = 'off';
 // virtual-scroll gallery drawn from it, and the node ids ticked on its tiles.
 // `catalogueKMax` records the Max clusters the fetch was made at, so the
 // catalogue can be thrown away the moment the tree stops matching it.
+// The Suggestions tab (tag-suggest-view.js); created next to the Catalogue.
+let tagSuggestions = null;
 let catalogueGallery = null;
 let catalogueGroups = [];
 let catalogueChecked = new Set();
@@ -424,6 +427,7 @@ async function onIndexChosen(name) {
   if (search) search.reset();
   // Same for the catalogue: its node ids belong to the previous index's tree.
   invalidateCatalogue('Index changed.');
+  if (tagSuggestions) tagSuggestions.clear();
 
   // Show the index's own properties below the gallery until a part is selected,
   // matching the desktop sandbox. Failures here are non-fatal: the gallery
@@ -2150,7 +2154,7 @@ function onResultActivate(part) {
 // Show the gallery, the last search results, or the last estimate. The viewer
 // is shared; switching does not clear any view.
 function setMode(mode) {
-  const modes = ['browse', 'search', 'estimate', 'catalogue'];
+  const modes = ['browse', 'search', 'estimate', 'catalogue', 'suggest'];
   // Estimate is demo-only: with the flag off its tab is not on screen, so a
   // request for it (including a stale one from before the flag was known)
   // falls back to the gallery rather than showing a pane with no tab.
@@ -2160,10 +2164,12 @@ function setMode(mode) {
   document.getElementById('mode-search').classList.toggle('active', active === 'search');
   document.getElementById('mode-estimate').classList.toggle('active', active === 'estimate');
   document.getElementById('mode-catalogue').classList.toggle('active', active === 'catalogue');
+  document.getElementById('mode-suggest').classList.toggle('active', active === 'suggest');
   document.getElementById('browse-view').hidden = active !== 'browse';
   document.getElementById('search-view').hidden = active !== 'search';
   document.getElementById('estimate-view').hidden = active !== 'estimate';
   document.getElementById('catalogue-view').hidden = active !== 'catalogue';
+  document.getElementById('suggest-view').hidden = active !== 'suggest';
   // The Estimate tab is narrow and scrolls on its own, so the property panel
   // (index properties, or a part's properties from a double-click) is hidden
   // there; it returns when switching back to Browse/Results unless the user has
@@ -2189,6 +2195,7 @@ function initModeToggle() {
   document.getElementById('mode-search').addEventListener('click', () => setMode('search'));
   document.getElementById('mode-estimate').addEventListener('click', () => setMode('estimate'));
   document.getElementById('mode-catalogue').addEventListener('click', () => setMode('catalogue'));
+  document.getElementById('mode-suggest').addEventListener('click', () => setMode('suggest'));
   setMode('browse');
 }
 
@@ -2264,6 +2271,7 @@ async function initClientConfig() {
 // while untouched.
 function applyServerScoreProfile(profile) {
   setScoreProfile(profile);
+  if (tagSuggestions) tagSuggestions.applyDefaults();
   const el = document.getElementById('catalogue-threshold');
   if (!el || catalogueThresholdTouched) return;
   el.value = String(scoreDefaults().catalogue_threshold);
@@ -2692,6 +2700,17 @@ function describeAdminError(err) {
 
 initModeToggle();
 initCatalogue();
+// The Suggestions tab. After an adoption the gallery tiles, the tag filters
+// and the tag picker's list follow, as they do after a bulk tag.
+tagSuggestions = createTagSuggestions({
+  getIndexName: () => state.indexName,
+  onOpenPart: (id, filename) => openPart({ id, filename: filename || id }),
+  onAdopted: async (name, changed) => {
+    if (name !== state.indexName) return;
+    onBulkTagged(changed);
+    await setTagCandidateIndex(name);
+  },
+});
 // Hide the demo-only UI until the server says otherwise, so it never flashes on
 // screen while /client-config is in flight; initClientConfig() then reveals it
 // if HOOPS_AI_DEMO is set.

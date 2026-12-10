@@ -801,6 +801,30 @@ export function deleteTag(name, tag, { confirm = false, ifMatch, clientId } = {}
   });
 }
 
+// GET /similarity/index/{name}/tag-suggestions -> { index, profile, accept,
+// review, kind, summary, suggestions: [{ file_id, name, kind, tags,
+// source_file_id, source_name, similarity, status }] }. Each untagged file is
+// offered the tags of its most similar tagged file. accept / review left
+// undefined fall back to the server's score profile.
+export function getTagSuggestions(name, { accept, review, kind, limit } = {}) {
+  return request(`/similarity/index/${encodeURIComponent(name)}/tag-suggestions`, {
+    query: { accept, review, kind, limit },
+  });
+}
+
+// POST /similarity/index/{name}/tag-suggestions/adopt -> { data: { updated,
+// skipped: [{part_id, reason}] }, etag }. items: [{ file_id, tags,
+// source_file_id, similarity }]. One write for all of them; a file tagged in
+// the meantime comes back in skipped as 'already_tagged'.
+export function adoptTagSuggestions(name, items, { ifMatch, clientId } = {}) {
+  return request(`/similarity/index/${encodeURIComponent(name)}/tag-suggestions/adopt`, {
+    method: 'POST',
+    body: { items },
+    headers: tagWriteHeaders({ ifMatch, clientId }),
+    wantEtag: true,
+  });
+}
+
 // -- Context (production records) -------------------------------------------
 //
 // The Context Layer predicts a query part's missing production records
