@@ -9,9 +9,10 @@ import context_store
 import index_registry
 import embeddings
 import storage
+import tag_suggest
 from fastapi import APIRouter, Body, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/similarity", tags=["CAD Similarity Search"])
 
@@ -747,6 +748,54 @@ class TagDeleteResponse(BaseModel):
 class BulkTagClearResponse(BaseModel):
     updated: int
     removed: list[TagCount] = []
+    skipped: list[SkippedPart] = []
+
+
+class TagSuggestion(BaseModel):
+    file_id: str = Field(description="The untagged file.")
+    name: Optional[str] = Field(None, description="Its uploaded relative path, else its filename.")
+    kind: str = Field(description="'part' or 'assembly'. Only files of the same kind are compared.")
+    tags: list[str] = Field(description="Every tag of the source file: what adopting would assign.")
+    source_file_id: str = Field(description="The most similar tagged file.")
+    source_name: Optional[str] = None
+    similarity: float = Field(description="Cosine of the two files' mean body vectors.")
+    status: Literal["accept", "review"]
+
+
+class TagSuggestionSummary(BaseModel):
+    untagged: int = Field(description="Untagged files of the requested kind.")
+    tagged: int = Field(description="Tagged files of the requested kind (the sources).")
+    accept: int = Field(description="Suggestions at or above accept.")
+    review: int = Field(description="Suggestions from review up to accept.")
+    below_review: int = Field(description="Untagged files whose best match is below review (not listed).")
+    no_source: int = Field(description="Untagged files with no tagged file of their kind.")
+    returned: int
+    truncated: bool = Field(description="True when limit cut the list short.")
+
+
+class TagSuggestionsResponse(BaseModel):
+    index: str
+    profile: str = Field(description="Score profile the default thresholds came from.")
+    accept: float
+    review: float
+    kind: str
+    summary: TagSuggestionSummary
+    suggestions: list[TagSuggestion]
+
+
+class TagSuggestionAdoptItem(BaseModel):
+    file_id: str
+    tags: list[str] = Field(description="The tags to assign, as offered.")
+    source_file_id: str
+    similarity: Optional[float] = None
+
+
+class TagSuggestionAdoptRequest(BaseModel):
+    items: list[TagSuggestionAdoptItem]
+
+
+class TagSuggestionAdoptResponse(BaseModel):
+    updated: int
     skipped: list[SkippedPart] = []
 
 
@@ -2449,6 +2498,115 @@ def delete_index_tag(
         _raise_tag_error(exc)
     response.headers["ETag"] = etag
     return TagDeleteResponse(**result)
+
+
+# ---------------------------------------------------------------------------
+# Tag suggestions -- the tags of the most similar tagged file (tag_suggest.py)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/index/{name}/tag-suggestions", response_model=TagSuggestionsResponse)
+def get_index_tag_suggestions(
+    name: str,
+    accept: Optional[float] = Query(
+        None,
+        ge=0,
+        le=1,
+        description=(
+            "Similarity at or above which a suggestion has status 'accept'. "
+            "Omitted: the score profile's tag_suggest_accept (0.94 legacy, "
+            "0.85 SIGNAL v3; see GET /client-config)."
+        ),
+    ),
+    review: Optional[float] = Query(
+        None,
+        ge=0,
+        le=1,
+        description=(
+            "Similarity below which nothing is listed; from here up to accept "
+            "the status is 'review'. Omitted: the profile's tag_suggest_review "
+            "(0.92 legacy, 0.80 SIGNAL v3), capped at accept."
+        ),
+    ),
+    kind: Literal["any", "part", "assembly"] = Query(
+        "any", description="Which untagged files to list. A file is only matched against tagged files of its own kind."
+    ),
+    limit: int = Query(5000, ge=1, le=100000, description="Most suggestions to return; the summary counts them all."),
+):
+    """Offer each untagged file the tags of its most similar tagged file.
+
+    The method of HOOPS AI 1.2's notebook 08 (classify_parts): per-file mean
+    body vectors, L2-normalized, cosine, nearest tagged file. Nothing is
+    trained and nothing is written; adopt with
+    ``POST /index/{name}/tag-suggestions/adopt``. Highest similarity first.
+
+    Returns **404** when the index does not exist, **400** when review exceeds
+    accept, and **500** when tags.json cannot be read.
+    """
+    _validate_name_or_raise(name)
+    try:
+        result = tag_suggest.compute_tag_suggestions(
+            name, accept=accept, review=review, kind=kind, limit=limit
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except core.TagsFileError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except (core.EnvConfigError, core.PathConfigError):
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Tag suggestions failed: {exc}"
+        ) from exc
+    return TagSuggestionsResponse(**result)
+
+
+@router.post(
+    "/index/{name}/tag-suggestions/adopt", response_model=TagSuggestionAdoptResponse
+)
+def adopt_index_tag_suggestions(
+    name: str,
+    response: Response,
+    payload: TagSuggestionAdoptRequest,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+    client_id: Optional[str] = Header(
+        None, alias="X-Client-Id", description="Recorded as updated_by."
+    ),
+):
+    """Save adopted suggestions to tags.json in one write.
+
+    Each file gets the given tags, ``updated_by`` from ``X-Client-Id`` as for
+    any tag edit, and a ``suggested`` marker naming the source file and the
+    similarity. A file that has gained tags since it was suggested is skipped
+    with ``already_tagged``; an unregistered one with ``not_registered``.
+    """
+    _validate_name_or_raise(name)
+    if not payload.items:
+        raise HTTPException(status_code=422, detail="No suggestions supplied.")
+    items = [
+        {
+            "part_id": item.file_id,
+            "tags": item.tags,
+            "source_part_id": item.source_file_id,
+            "similarity": item.similarity,
+        }
+        for item in payload.items
+    ]
+    try:
+        result, etag = core.apply_suggested_tags(
+            name, items, if_match=if_match, client_id=client_id
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_tag_error(exc)
+    response.headers["ETag"] = etag
+    return TagSuggestionAdoptResponse(
+        updated=result["updated"],
+        skipped=[SkippedPart(**s) for s in result["skipped"]],
+    )
 
 
 # ---------------------------------------------------------------------------

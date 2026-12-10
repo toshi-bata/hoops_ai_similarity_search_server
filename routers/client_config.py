@@ -34,6 +34,12 @@ class ScoreProfileDefaults(BaseModel):
     catalogue_threshold: float = Field(
         description="Default threshold of /map/catalogue (cohesion: mean cosine to the group centroid)."
     )
+    tag_suggest_accept: float = Field(
+        description="Default accept of /tag-suggestions (file-to-file cosine; pre-checked at or above)."
+    )
+    tag_suggest_review: float = Field(
+        description="Default review of /tag-suggestions (file-to-file cosine; listed at or above)."
+    )
 
 
 class ScoreProfileInfo(BaseModel):

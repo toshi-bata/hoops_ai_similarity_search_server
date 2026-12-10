@@ -3551,6 +3551,38 @@ def shape_map_aggregate_vectors(
     return (list(entry["file_ids"]), entry["agg"])
 
 
+def shape_map_file_vectors(name: str) -> dict[str, Any]:
+    """Every file of an index as one L2-normalized mean vector, with its metadata.
+
+    Returns ``{"key", "file_ids", "agg", "filemeta"}``: *agg* row ``i`` is the
+    mean of file ``file_ids[i]``'s stored body vectors, L2-normalized -- the
+    same rows the map clusters -- and *filemeta* is ``{file_id: {"filename",
+    "kind"}}``. *key* is ``(faiss path, mtime_ns)``; it changes whenever the
+    index is rewritten, so a caller can key its own cache on it.
+
+    It is the unfiltered (``kind="any"``, no tag filter) aggregate of the map
+    cache, so a map that has been drawn makes this free, and this warms the
+    map in turn. Tag suggestions (tag_suggest.py) read it.
+
+    Raises ``KeyError`` when the index does not exist.
+    """
+    _validate_index_name(name)
+    faiss_path = index_registry._index_faiss_path(name)
+    if not faiss_path.exists():
+        raise KeyError(f"Index '{name}' does not exist.")
+    mtime_ns = faiss_path.stat().st_mtime_ns
+    path_key = str(faiss_path)
+    _key, entry = _shape_map_parent_agg(
+        name, path_key, mtime_ns, None, None, "any", "",
+    )
+    return {
+        "key": (path_key, mtime_ns),
+        "file_ids": list(entry["file_ids"]),
+        "agg": entry["agg"],
+        "filemeta": entry["filemeta"],
+    }
+
+
 # --- Index-based Shape Map: ordering the legend ----------------------------
 # The legend lists clusters by member count descending (see the numbering note
 # near _shape_map_l2norm_rows), which is a good order for "what is big" and no

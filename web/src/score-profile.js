@@ -18,6 +18,8 @@ export const LEGACY_SCORE_DEFAULTS = Object.freeze({
   assembly_search_default: 0.75,
   assembly_sim_thresh: 0.8,
   catalogue_threshold: 0.95,
+  tag_suggest_accept: 0.94,
+  tag_suggest_review: 0.92,
 });
 
 let profileName = 'legacy';

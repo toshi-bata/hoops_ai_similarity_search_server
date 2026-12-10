@@ -207,6 +207,30 @@ def _tags_etag(payload: bytes) -> str:
     return '"' + hashlib.sha256(payload).hexdigest()[:32] + '"'
 
 
+def _parse_suggested_marker(raw: Any) -> Optional[dict[str, Any]]:
+    """Return the ``suggested`` provenance of an entry, or None to drop it.
+
+    ``{"from": <file_id>, "similarity": <float>}`` says the entry's tags were
+    copied from file *from* by an adopted tag suggestion (see
+    :func:`apply_suggested_tags`). It is an optional extra key on a version-1
+    entry, not a schema change: a server that predates it keeps only ``tags``,
+    ``updated_at`` and ``updated_by`` when it parses the file, so it still
+    reads the file and merely loses the marker on its next write. A malformed
+    marker is dropped rather than failing the file -- it is provenance, and
+    the tags themselves are intact without it.
+    """
+    if not isinstance(raw, dict):
+        return None
+    source = raw.get("from")
+    if not isinstance(source, str) or not source.strip():
+        return None
+    marker: dict[str, Any] = {"from": source}
+    similarity = raw.get("similarity")
+    if isinstance(similarity, (int, float)) and not isinstance(similarity, bool):
+        marker["similarity"] = float(similarity)
+    return marker
+
+
 def _parse_tags_document(raw: Any, path: pathlib.Path) -> dict[str, Any]:
     """Validate a decoded tags.json and drop entries that cannot be used.
 
@@ -243,6 +267,9 @@ def _parse_tags_document(raw: Any, path: pathlib.Path) -> dict[str, Any]:
             record["updated_at"] = entry["updated_at"]
         if entry.get("updated_by"):
             record["updated_by"] = entry["updated_by"]
+        suggested = _parse_suggested_marker(entry.get("suggested"))
+        if suggested is not None:
+            record["suggested"] = suggested
         cleaned[str(part_id)] = record
 
     return {
@@ -395,6 +422,10 @@ def _stamp(entry: dict[str, Any], client_id: Optional[str]) -> None:
         entry["updated_by"] = client_id
     else:
         entry.pop("updated_by", None)
+    # Any edit makes the entry someone's own decision, so the suggestion it may
+    # have started from no longer describes it. apply_suggested_tags sets the
+    # marker again after stamping.
+    entry.pop("suggested", None)
 
 
 def get_index_tags(name: str) -> tuple[dict[str, Any], str]:
@@ -568,6 +599,81 @@ def unassign_tag(
     return _bulk_tag_update(
         name, tag, part_ids, if_match, client_id, assign=False
     )
+
+
+def apply_suggested_tags(
+    name: str,
+    items: list[dict[str, Any]],
+    if_match: Optional[str] = None,
+    client_id: Optional[str] = None,
+) -> tuple[dict[str, Any], str]:
+    """Adopt tag suggestions: give each untagged part the tags it was offered.
+
+    *items* is ``[{"part_id", "tags", "source_part_id", "similarity"?}]``. All
+    of them are applied in one read-modify-write of tags.json -- the same
+    ``_mutate_tags`` path, tag validation, per-part limit and vocabulary
+    recording as :func:`set_part_tags` -- so adopting a few thousand
+    suggestions is one write, not one per part.
+
+    A part that has gained tags since the suggestion was made is skipped with
+    ``"already_tagged"``: a suggestion is only ever for an untagged part, and
+    adopting it must not overwrite a person's edit made in the meantime.
+    Unregistered parts are skipped with ``"not_registered"``.
+
+    Each written entry carries ``updated_by`` (the client, as for any edit)
+    and the ``suggested`` marker ``{"from": source_part_id, "similarity"}``;
+    see :func:`_parse_suggested_marker`.
+
+    Raises ``ValueError`` for invalid tag text or a malformed item.
+    """
+    _validate_index_name(name)
+    _require_index_exists(name)
+    registered = index_registry._registered_index_ids(name)
+
+    planned: list[tuple[str, list[str], dict[str, Any]]] = []
+    seen: set[str] = set()
+    for item in items or ():
+        if not isinstance(item, dict):
+            raise ValueError("Each suggestion must be an object.")
+        pid = str(item.get("part_id") or "").strip()
+        source = str(item.get("source_part_id") or "").strip()
+        if not pid or not source:
+            raise ValueError("Each suggestion needs part_id and source_part_id.")
+        cleaned = _normalize_tag_list(item.get("tags") or [])
+        if not cleaned:
+            raise ValueError(f"Suggestion for '{pid}' has no tags.")
+        if pid in seen:
+            continue
+        seen.add(pid)
+        marker = _parse_suggested_marker(
+            {"from": source, "similarity": item.get("similarity")}
+        )
+        planned.append((pid, cleaned, marker))
+
+    def mutator(doc: dict[str, Any]):
+        updated = 0
+        skipped: list[dict[str, str]] = []
+        for pid, cleaned, marker in planned:
+            if pid not in registered:
+                skipped.append({"part_id": pid, "reason": "not_registered"})
+                continue
+            if doc["parts"].get(pid, {}).get("tags"):
+                skipped.append({"part_id": pid, "reason": "already_tagged"})
+                continue
+            for tag in cleaned:
+                _warn_on_case_collision(doc, tag)
+            entry = doc["parts"].setdefault(pid, {})
+            entry["tags"] = list(cleaned)
+            _stamp(entry, client_id)
+            entry["suggested"] = dict(marker)
+            updated += 1
+        return {"updated": updated, "skipped": skipped}, updated > 0
+
+    result = _mutate_tags(name, if_match, mutator)
+    _record_tags_in_vocabulary(
+        list(dict.fromkeys(t for _pid, cleaned, _m in planned for t in cleaned))
+    )
+    return result
 
 
 def clear_part_tags(

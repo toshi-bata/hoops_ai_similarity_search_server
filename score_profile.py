@@ -102,6 +102,14 @@ def v2_to_v3_cohesion(value: float) -> float:
 #   matched by the assembly matcher: a pair cosine, so 0.80 -> 0.42 by the table.
 # * catalogue_threshold -- the cohesion a tree node needs to stand as a family.
 #   Not a pair cosine; see v2_to_v3_cohesion: 0.95 -> 0.8993, rounded to 0.90.
+# * tag_suggest_accept / tag_suggest_review -- tag suggestions (tag_suggest.py):
+#   the cosine between an untagged file's mean vector and its nearest tagged
+#   file's. At or above accept a suggestion is pre-checked; from review up to
+#   accept it is listed for review; below review it is not listed. MEASURED for
+#   both profiles, not read off the table: leave-one-out over the tagged single
+#   parts of tmcad-v12 (4,572 parts, 152 tags). v3: 98.5% correct at >= 0.85
+#   (74% of parts), 92.7% at 0.80-0.85. v2: 98.9% at >= 0.94 (73% of parts),
+#   about 98% at 0.92-0.94.
 _PROFILES: dict[str, dict[str, Any]] = {
     PROFILE_LEGACY: {
         "label": "legacy (v2 / SIGNAL-preview / other)",
@@ -112,6 +120,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "assembly_search_default": 0.75,
             "assembly_sim_thresh": 0.80,
             "catalogue_threshold": 0.95,
+            "tag_suggest_accept": 0.94,
+            "tag_suggest_review": 0.92,
         },
         "provisional": [],
     },
@@ -124,6 +134,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "assembly_search_default": 0.31,
             "assembly_sim_thresh": 0.42,
             "catalogue_threshold": 0.90,
+            "tag_suggest_accept": 0.85,
+            "tag_suggest_review": 0.80,
         },
         "provisional": [
             "assembly_search_min",
