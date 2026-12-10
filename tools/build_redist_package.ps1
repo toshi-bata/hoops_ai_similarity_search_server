@@ -32,9 +32,10 @@
 
 .EXAMPLE
     $env:HOOPS_AI_HOME = "C:\SDK\HOOPS_AI\V1.2"
+    $env:HOOPS_AI_TUTORIALS_DIR = "C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials"
     .\tools\build_redist_package.ps1 `
         -ModulesFile C:\temp\used_top_level_modules.txt `
-        -Ckpt "$env:HOOPS_AI_HOME\HOOPS-AI-tutorials\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
+        -Ckpt "$env:HOOPS_AI_TUTORIALS_DIR\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
         -OutDir C:\temp\redist_out
 
 .NOTES

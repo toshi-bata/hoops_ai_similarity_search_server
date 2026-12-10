@@ -21,7 +21,7 @@ import config
 
 
 class ListIndexesWithoutSdk(unittest.TestCase):
-    """list_indexes() must not raise when HOOPS_AI_SDK_DIR / FAISS vars are unset."""
+    """list_indexes() must not raise when HOOPS_AI_TUTORIALS_DIR / FAISS vars are unset."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -36,7 +36,7 @@ class ListIndexesWithoutSdk(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("HOOPS_AI_SDK_DIR",)
+            if k not in ("HOOPS_AI_TUTORIALS_DIR", "HOOPS_AI_SDK_DIR")
         }
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(config, "read_env_file", return_value={}):
@@ -45,7 +45,7 @@ class ListIndexesWithoutSdk(unittest.TestCase):
         self.assertNotIn("default", names)
 
     def test_sdk_dir_configured_false_when_unset(self):
-        env = {k: v for k, v in os.environ.items() if k != "HOOPS_AI_SDK_DIR"}
+        env = {k: v for k, v in os.environ.items() if k not in ("HOOPS_AI_TUTORIALS_DIR", "HOOPS_AI_SDK_DIR")}
         with patch.dict(os.environ, env, clear=True):
             self.assertFalse(core.sdk_dir_configured())
 
@@ -203,6 +203,7 @@ class NamedCheckpointResolution(unittest.TestCase):
             (app_models / "m.ckpt").write_bytes(b"y")
             with patch.multiple(config, MODELS_DIR=data_models, APP_ROOT=app_root), \
                  patch.dict(os.environ, {"HOOPS_AI_EMBEDDINGS_MODEL_NAME": "m.ckpt"}, clear=False):
+                os.environ.pop("HOOPS_AI_TUTORIALS_DIR", None)
                 os.environ.pop("HOOPS_AI_SDK_DIR", None)
                 resolved = core.resolve_checkpoint_path()
             self.assertEqual(resolved, data_models / "m.ckpt")
@@ -215,7 +216,7 @@ class NamedCheckpointResolution(unittest.TestCase):
                                 APP_ROOT=app_root), \
                  patch.dict(os.environ, {
                      "HOOPS_AI_EMBEDDINGS_MODEL_NAME": "m.ckpt",
-                     "HOOPS_AI_SDK_DIR": str(sdk),
+                     "HOOPS_AI_TUTORIALS_DIR": str(sdk),
                  }, clear=False):
                 resolved = core.resolve_checkpoint_path()
             self.assertEqual(resolved, sdk_models / "m.ckpt")
@@ -230,6 +231,7 @@ class NamedCheckpointResolution(unittest.TestCase):
             (data_models / "other2.ckpt").write_bytes(b"z")
             with patch.multiple(config, MODELS_DIR=data_models, APP_ROOT=app_root), \
                  patch.dict(os.environ, {"HOOPS_AI_EMBEDDINGS_MODEL_NAME": "wanted.ckpt"}, clear=False):
+                os.environ.pop("HOOPS_AI_TUTORIALS_DIR", None)
                 os.environ.pop("HOOPS_AI_SDK_DIR", None)
                 resolved = core.resolve_checkpoint_path()
             self.assertEqual(resolved, data_models / "wanted.ckpt")
@@ -240,7 +242,7 @@ class NamedCheckpointResolution(unittest.TestCase):
             with patch.multiple(config, MODELS_DIR=data_models, APP_ROOT=app_root), \
                  patch.dict(os.environ, {
                      "HOOPS_AI_EMBEDDINGS_MODEL_NAME": "nope.ckpt",
-                     "HOOPS_AI_SDK_DIR": str(sdk),
+                     "HOOPS_AI_TUTORIALS_DIR": str(sdk),
                  }, clear=False):
                 with self.assertRaises(core.ModelResolutionError) as ctx:
                     core.resolve_checkpoint_path()
@@ -260,7 +262,7 @@ class NamedCheckpointResolution(unittest.TestCase):
 
 
 class HalfConfiguredSdkDirectory(unittest.TestCase):
-    """HOOPS_AI_SDK_DIR set, but no packages/ underneath.
+    """HOOPS_AI_TUTORIALS_DIR set, but no packages/ underneath.
 
     The third checkpoint location used to be appended by calling
     get_packages_dir(), which raises when packages/ is absent. Because that
@@ -286,7 +288,7 @@ class HalfConfiguredSdkDirectory(unittest.TestCase):
             d.mkdir(parents=True)
 
     def _env(self, **extra):
-        env = {"HOOPS_AI_SDK_DIR": str(self.sdk)}
+        env = {"HOOPS_AI_TUTORIALS_DIR": str(self.sdk)}
         env.update(extra)
         return env
 
@@ -325,7 +327,7 @@ class HalfConfiguredSdkDirectory(unittest.TestCase):
         self.assertIn(str(self.data_models / "nope.ckpt"), msg)
         self.assertIn(str(self.app_models / "nope.ckpt"), msg)
         # And it says why the third one is absent from that list.
-        self.assertIn("HOOPS_AI_SDK_DIR", msg)
+        self.assertIn("HOOPS_AI_TUTORIALS_DIR", msg)
         self.assertIn("not searched", msg)
 
     def test_a_root_without_packages_is_not_configured(self):
@@ -344,13 +346,71 @@ class HalfConfiguredSdkDirectory(unittest.TestCase):
 
     def test_an_unset_variable_behaves_as_before(self):
         (self.app_models / "m.ckpt").write_bytes(b"x")
-        env = {k: v for k, v in os.environ.items() if k != "HOOPS_AI_SDK_DIR"}
+        env = {k: v for k, v in os.environ.items() if k not in ("HOOPS_AI_TUTORIALS_DIR", "HOOPS_AI_SDK_DIR")}
         env["HOOPS_AI_EMBEDDINGS_MODEL_NAME"] = "m.ckpt"
         with patch.multiple(config, MODELS_DIR=self.data_models, APP_ROOT=self.app_root), \
              patch.dict(os.environ, env, clear=True):
             self.assertFalse(core.sdk_dir_configured())
             self.assertIsNone(embeddings.sdk_trained_models_dir())
             self.assertEqual(core.resolve_checkpoint_path(), self.app_models / "m.ckpt")
+
+
+class TutorialsDirRename(unittest.TestCase):
+    """HOOPS_AI_TUTORIALS_DIR replaces HOOPS_AI_SDK_DIR; the old name still works."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.new = pathlib.Path(self._tmp.name) / "new"
+        self.old = pathlib.Path(self._tmp.name) / "old"
+        for d in (self.new, self.old):
+            (d / "packages" / "trained_ml_models").mkdir(parents=True)
+        self.env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("HOOPS_AI_TUTORIALS_DIR", "HOOPS_AI_SDK_DIR")
+        }
+        flag = patch.object(embeddings, "_legacy_tutorials_dir_warned", False)
+        flag.start()
+        self.addCleanup(flag.stop)
+
+    def _models(self, **env):
+        with patch.dict(os.environ, {**self.env, **env}, clear=True):
+            return embeddings.sdk_trained_models_dir()
+
+    def test_new_name_is_used(self):
+        self.assertEqual(
+            self._models(HOOPS_AI_TUTORIALS_DIR=str(self.new)),
+            self.new / "packages" / "trained_ml_models",
+        )
+
+    def test_old_name_is_used_when_new_is_unset_and_warns_once(self):
+        with self.assertLogs(embeddings.logger, level="WARNING") as logs:
+            first = self._models(HOOPS_AI_SDK_DIR=str(self.old))
+            second = self._models(HOOPS_AI_SDK_DIR=str(self.old))
+        self.assertEqual(first, self.old / "packages" / "trained_ml_models")
+        self.assertEqual(second, first)
+        deprecations = [
+            r for r in logs.output
+            if "HOOPS_AI_SDK_DIR is deprecated; use HOOPS_AI_TUTORIALS_DIR" in r
+        ]
+        self.assertEqual(len(deprecations), 1)
+
+    def test_new_name_wins_over_old_without_warning(self):
+        with patch.object(embeddings.logger, "warning") as warn:
+            models = self._models(
+                HOOPS_AI_TUTORIALS_DIR=str(self.new), HOOPS_AI_SDK_DIR=str(self.old),
+            )
+        self.assertEqual(models, self.new / "packages" / "trained_ml_models")
+        warn.assert_not_called()
+
+    def test_neither_set_is_not_configured(self):
+        self.assertIsNone(self._models())
+
+    def test_get_sdk_dir_reports_the_new_name_when_unset(self):
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertRaises(embeddings.EnvConfigError) as ctx:
+                embeddings.get_sdk_dir()
+        self.assertIn("HOOPS_AI_TUTORIALS_DIR", str(ctx.exception))
 
 
 class IndexModelConsistency(unittest.TestCase):

@@ -64,7 +64,11 @@ def log_resolved_configuration() -> None:
     """
     try:
         config.load_env_file()
-        sdk_set = bool(os.environ.get("HOOPS_AI_SDK_DIR"))
+        tutorials_env, tutorials_value = embeddings.tutorials_dir_setting()
+        tutorials_source = (
+            "set" if tutorials_env == embeddings.TUTORIALS_DIR_ENV
+            else f"set via deprecated {tutorials_env}"
+        ) if tutorials_value else "unset"
         try:
             import hoops_license_shim  # noqa: F401
             license_source = "compiled shim"
@@ -78,8 +82,8 @@ def log_resolved_configuration() -> None:
             "[CONFIG] Data root: %s (source: %s).", config.DATA_ROOT, config._DATA_ROOT_SOURCE
         )
         logger.info(
-            "[CONFIG] HOOPS_AI_SDK_DIR: %s (%s).",
-            "set" if sdk_set else "unset",
+            "[CONFIG] HOOPS_AI_TUTORIALS_DIR: %s (%s).",
+            tutorials_source,
             "available" if embeddings.sdk_dir_configured() else "disabled",
         )
         logger.info("[CONFIG] License activation source: %s.", license_source)

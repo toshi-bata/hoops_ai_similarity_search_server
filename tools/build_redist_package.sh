@@ -18,9 +18,10 @@
 #
 # Usage:
 #   export HOOPS_AI_HOME=/path/to/HOOPS_AI/V1.2
+#   export HOOPS_AI_TUTORIALS_DIR=/path/to/HOOPS-AI-tutorials
 #   ./tools/build_redist_package.sh \
 #       --modules-file /tmp/used_top_level_modules.txt \
-#       --ckpt "$HOOPS_AI_HOME/HOOPS-AI-tutorials/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
+#       --ckpt "$HOOPS_AI_TUTORIALS_DIR/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
 #       --out-dir /path/to/staging_and_output_dir
 #
 # Prerequisites:

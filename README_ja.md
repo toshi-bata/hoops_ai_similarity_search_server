@@ -200,25 +200,28 @@ Windows ランナー上で実行します。Windows はこのサーバーのタ�
   以下の例はこの名前を使います）。HOOPS AI 1.1 では
   `ts3d_2M_hoops_embeddings_SIGNAL-preview.ckpt` でした。
 
-  > HOOPS AI 1.1 では、[HOOPS-AI-tutorials](https://github.com/techsoft3d/HOOPS-AI-tutorials/tree/main)
-  > GitHub リポジトリにはチュートリアルの *ノートブック*（サンプルコード）のみが
-  > 含まれ、モデルチェックポイントは File Transfer で別途配布される **データアセット**
-  > でした。HOOPS AI 1.2 では、チェックポイントは HOOPS-AI-tutorials のフォルダの
-  > `packages/trained_ml_models/` にあります。どちらの場合も、このサーバーはノートブック
-  > には **依存せず**、チェックポイントだけに依存します。
+  > [HOOPS-AI-tutorials](https://github.com/techsoft3d/HOOPS-AI-tutorials/tree/main)
+  > のノートブック（サンプルコード）は、このサーバーでは使いません。サーバーが読むのは、
+  > チュートリアルと同じフォルダに置いたデータパッケージ（`packages/`）のモデル
+  > チェックポイントだけです。
 
-  **ディレクトリ構成** — `packages/` は `HOOPS_AI_SDK_DIR` の直下に置く必要があります。
-  HOOPS AI 1.2 ではチェックポイントが HOOPS-AI-tutorials のフォルダに入っているので、
-  `HOOPS_AI_SDK_DIR` にはそのフォルダ（例: `C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials`）を
-  指定します。HOOPS AI 1.1 では、SDK のインストール先（その下に `packages/` があり、
-  `ts3d_2M_hoops_embeddings_SIGNAL-preview.ckpt` が入っていた）を指定していました。
+  **ディレクトリ構成** — `HOOPS_AI_TUTORIALS_DIR` には、HOOPS-AI-tutorials とその
+  データパッケージを置いたフォルダを指定します。`packages/` はその直下に置く必要が
+  あります。フォルダの場所は環境しだいで、HOOPS AI のバージョンとは関係ありません
+  （例: `C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials`）。
 
   ```
-  <HOOPS_AI_SDK_DIR>/            # 1.2: HOOPS-AI-tutorials のフォルダ
+  <HOOPS_AI_TUTORIALS_DIR>/
   └── packages/
       └── trained_ml_models/
           └── HOOPS_Embeddings_SIGNAL_v3.ckpt
   ```
+
+  **`HOOPS_AI_SDK_DIR` からの移行。** この変数は以前 `HOOPS_AI_SDK_DIR` という名前でした。
+  当面は、`HOOPS_AI_TUTORIALS_DIR` が未設定のときに古い名前も読み、その場合は起動時に
+  一度だけ `HOOPS_AI_SDK_DIR is deprecated; use HOOPS_AI_TUTORIALS_DIR` とログに出します。
+  両方設定されていれば `HOOPS_AI_TUTORIALS_DIR` を優先します。`.env` の行の名前を
+  変更してください。
 
   **自分の CAD をインデックス化するのが主なワークフローです。** チェックポイントを配置
   すれば、エンドユーザーは自分の CAD ファイルから自分のインデックスを構築できます
@@ -281,9 +284,9 @@ cp .env.example .env
 | 変数 | 必須 | 説明 |
 |---|---|---|
 | `HOOPS_AI_LICENSE` | 開発用フォールバック | お使いの HOOPS AI ライセンスキー。**`.env` ファイルからのみ** 読み込まれ、システム環境変数からは決して読み込まれません。再配布パッケージでは、キーは代わりにコンパイルされた license shim から供給されます。この `.env` の値は開発時のみのフォールバックです（*License key handling* を参照）。 |
-| `HOOPS_AI_SDK_DIR` | 任意 | `packages/trained_ml_models/` を含むディレクトリへの絶対パス。HOOPS AI 1.2 では HOOPS-AI-tutorials のフォルダ、HOOPS AI 1.1 では SDK のインストール先です。開発マシンで、そこに入っているチェックポイントを再利用できます。未設定の場合（再配布パッケージ）、チェックポイントはデータルートとアプリディレクトリから解決され、名前付きインデックスは引き続き動作します。 |
+| `HOOPS_AI_TUTORIALS_DIR` | 任意 | HOOPS-AI-tutorials とそのデータパッケージを置いたフォルダへの絶対パス（`packages/` を含む必要があります）。開発マシンで `packages/trained_ml_models/` のチェックポイントを再利用できます。`HOOPS_AI_SDK_DIR` に代わる名前で、これが未設定のときは古い名前も読みます（非推奨）。未設定の場合（再配布パッケージ）、チェックポイントはデータルートとアプリディレクトリから解決され、名前付きインデックスは引き続き動作します。 |
 | `HOOPS_AI_DATA_DIR` | 任意 | `uploads/ indexes/ jobs/ out/ embeddings_cache/ models/` の親ディレクトリ。未設定の場合は `<app>/data` が既定になります（[データディレクトリ](#データディレクトリ) を参照 — ランタイムディレクトリは `data/` 配下に置かれ、ソースとは分離されます）。別のボリュームにデータを置くには設定します。 |
-| `HOOPS_AI_EMBEDDINGS_MODEL_NAME` | 任意 | 使用する埋め込みチェックポイント `*.ckpt` のファイル名（例: `HOOPS_Embeddings_SIGNAL_v3.ckpt`）。設定した場合、`<DATA_ROOT>/models/`、次に `<APP_ROOT>/models/`、次に `<HOOPS_AI_SDK_DIR>/packages/trained_ml_models/` の順に探し、最初に見つかったものを使います（同じ場所にある他の `*.ckpt` は無視されます）。未設定の場合、`<DATA_ROOT>/models/`、次に `<APP_ROOT>/models/` から唯一の `*.ckpt` を解決します。 |
+| `HOOPS_AI_EMBEDDINGS_MODEL_NAME` | 任意 | 使用する埋め込みチェックポイント `*.ckpt` のファイル名（例: `HOOPS_Embeddings_SIGNAL_v3.ckpt`）。設定した場合、`<DATA_ROOT>/models/`、次に `<APP_ROOT>/models/`、次に `<HOOPS_AI_TUTORIALS_DIR>/packages/trained_ml_models/` の順に探し、最初に見つかったものを使います（同じ場所にある他の `*.ckpt` は無視されます）。未設定の場合、`<DATA_ROOT>/models/`、次に `<APP_ROOT>/models/` から唯一の `*.ckpt` を解決します。 |
 | `HOOPS_AI_INDEX_CACHE_MAX_MB` | 任意 | プロセス内 **名前付きインデックス書き込みストア**（create/add/remove で使用、検索では未使用）のメモリ予算。これを超えると最も長く使われていないインデックスが退避され、次の書き込み時にディスクから透過的に再ロードされます。既定は `1024`（`tmcad` サイズのインデックス約3個分）。[メモリサイジング](#メモリサイジング) を参照。 |
 | `HOOPS_AI_EMBED_CACHE_MAX_MB` | 任意 | プロセス内 **埋め込みキャッシュ** のメモリ予算。ディスクにバックアップされているため、退避されたエントリは再計算ではなく再ロードされます。既定は `256`。 |
 | `HOOPS_AI_WARMUP_INDEXES` | 任意 | 起動時にバックグラウンドでウォームするインデックス名（カンマ区切り。searcher、Shape Map、アセンブリマッチャ）。これにより最初のユーザーがコールドビルドのコストを負担しなくなります。**未設定はウォームアップなし** を意味します（既定）。[起動時ウォームアップ](#起動時ウォームアップ) を参照。 |
@@ -302,7 +305,7 @@ cp .env.example .env
 
 ```
 HOOPS_AI_LICENSE=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-HOOPS_AI_SDK_DIR=C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials
+HOOPS_AI_TUTORIALS_DIR=C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials
 HOOPS_AI_EMBEDDINGS_MODEL_NAME=HOOPS_Embeddings_SIGNAL_v3.ckpt
 ```
 
@@ -1473,7 +1476,7 @@ python main.py --port 8000
 | 変数 | 未設定時の導出値… |
 |---|---|
 | `HOOPS_AI_DATA_DIR` | `<app>/data`（`uploads/ indexes/ …` の実行時ディレクトリは `data/` の下に置かれ、ソースと分離されます）。 |
-| `HOOPS_AI_SDK_DIR` | 未設定。同梱チェックポイントは使われず、データルート下の名前付きインデックスは引き続き動作します。 |
+| `HOOPS_AI_TUTORIALS_DIR` | 未設定。同梱チェックポイントは使われず、データルート下の名前付きインデックスは引き続き動作します。 |
 | `HOOPS_AI_EMBEDDINGS_MODEL_NAME` | `<DATA_ROOT>/models/` 内、無ければ `<APP_ROOT>/models/` 内で見つかった単一の `*.ckpt`。 |
 | `HOOPS_AI_LICENSE` | コンパイル済み shim から供給。開発専用の `.env` フォールバックがあります。 |
 
@@ -1517,28 +1520,30 @@ Linux では `zip` がインストールされている必要があります。�
 ```powershell
 # Windows PowerShell
 $env:HOOPS_AI_HOME = "C:\SDK\HOOPS_AI\V1.2"
+$env:HOOPS_AI_TUTORIALS_DIR = "C:\SDK\HOOPS_AI\V1.2\HOOPS-AI-tutorials"
 $env:HOOPS_AI_LICENSE = '<your-key>'   # シングルクォート: PowerShell は $ を展開しません
 python tools/trace_modules.py `
     --cad-file C:\path\to\sample.step `
-    --embed-ckpt "$env:HOOPS_AI_HOME\HOOPS-AI-tutorials\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
+    --embed-ckpt "$env:HOOPS_AI_TUTORIALS_DIR\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
     --out C:\temp\used_top_level_modules.txt
 .\tools\build_redist_package.ps1 `
     -ModulesFile C:\temp\used_top_level_modules.txt `
-    -Ckpt "$env:HOOPS_AI_HOME\HOOPS-AI-tutorials\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
+    -Ckpt "$env:HOOPS_AI_TUTORIALS_DIR\packages\trained_ml_models\HOOPS_Embeddings_SIGNAL_v3.ckpt" `
     -OutDir C:\temp\redist_out
 ```
 
 ```bash
 # Linux (bash)
 export HOOPS_AI_HOME="$HOME/SDK/HOOPS_AI/V1.2"
+export HOOPS_AI_TUTORIALS_DIR="$HOME/SDK/HOOPS_AI/V1.2/HOOPS-AI-tutorials"
 export HOOPS_AI_LICENSE='<your-key>'   # シングルクォート: シェルは $ を展開しません
 python3 tools/trace_modules.py \
     --cad-file /path/to/sample.step \
-    --embed-ckpt "$HOOPS_AI_HOME/HOOPS-AI-tutorials/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
+    --embed-ckpt "$HOOPS_AI_TUTORIALS_DIR/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
     --out /tmp/used_top_level_modules.txt
 tools/build_redist_package.sh \
     --modules-file /tmp/used_top_level_modules.txt \
-    --ckpt "$HOOPS_AI_HOME/HOOPS-AI-tutorials/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
+    --ckpt "$HOOPS_AI_TUTORIALS_DIR/packages/trained_ml_models/HOOPS_Embeddings_SIGNAL_v3.ckpt" \
     --out-dir /tmp/redist_out
 ```
 

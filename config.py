@@ -53,8 +53,11 @@ logger = logging.getLogger(__name__)
 # --- Group A: user-facing, documented in README + .env.example --------------
 #   HOOPS_AI_LICENSE                 licensing.py    HOOPS AI license key; read
 #                                                    from .env only, never os.environ.
-#   HOOPS_AI_SDK_DIR                 embeddings.py   Optional SDK install dir; lets
-#                                                    a full SDK reuse its checkpoints.
+#   HOOPS_AI_TUTORIALS_DIR           embeddings.py   Optional folder holding packages/
+#                                                    (HOOPS-AI-tutorials data); its
+#                                                    checkpoints are reused. Former
+#                                                    name HOOPS_AI_SDK_DIR is still
+#                                                    read (deprecated).
 #   HOOPS_AI_DATA_DIR                config.py       Data root (uploads/ indexes/ ...);
 #                                                    defaults to <app>/data.
 #   HOOPS_AI_EMBEDDINGS_MODEL_NAME   embeddings.py   Checkpoint *.ckpt file name to use.

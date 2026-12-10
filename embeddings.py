@@ -172,64 +172,103 @@ def require_path(path: pathlib.Path, *, env_name: str = "", label: str = "") -> 
     return path
 
 
-def get_sdk_dir() -> pathlib.Path:
-    """Return the HOOPS AI SDK install directory (``HOOPS_AI_SDK_DIR``).
+TUTORIALS_DIR_ENV = "HOOPS_AI_TUTORIALS_DIR"
+# Former name of TUTORIALS_DIR_ENV. Still read when the new name is unset, so an
+# existing .env keeps working; using it logs a deprecation warning once.
+LEGACY_TUTORIALS_DIR_ENV = "HOOPS_AI_SDK_DIR"
 
-    This directory must contain the ``packages/`` subdirectory; that is the only
-    part of an SDK install this server reads (see ``get_packages_dir``).
+_legacy_tutorials_dir_warned = False
 
-    ``HOOPS_AI_SDK_DIR`` is an optional developer convenience: it lets a machine
-    with a full HOOPS AI install reuse that install's bundled checkpoints. A redistributed package has no SDK install, so this is unset
-    there. Callers that depend on it must degrade gracefully when it is unset
-    rather than treating the absence as a hard error. We deliberately never
-    synthesise this path from ``hoops_ai.__file__`` -- nothing lives under that
-    path, so a synthesised value would turn a clean "not configured" into a
-    confusing ``FileNotFoundError`` at the point of use.
+
+def tutorials_dir_setting() -> tuple[str, str]:
+    """Return ``(variable name, value)`` for the tutorials folder setting.
+
+    ``HOOPS_AI_TUTORIALS_DIR`` wins when it is set. Otherwise the deprecated
+    ``HOOPS_AI_SDK_DIR`` is used, and the first such use in the process logs a
+    deprecation warning (the startup configuration log reads this, so the
+    warning appears once at startup). Returns ``(TUTORIALS_DIR_ENV, "")`` when
+    neither is set. An empty value counts as unset.
     """
-    return require_path(
-        pathlib.Path(get_required_env("HOOPS_AI_SDK_DIR")),
-        env_name="HOOPS_AI_SDK_DIR",
-    )
+    global _legacy_tutorials_dir_warned
+    value = os.environ.get(TUTORIALS_DIR_ENV)
+    if value:
+        return TUTORIALS_DIR_ENV, value
+    legacy = os.environ.get(LEGACY_TUTORIALS_DIR_ENV)
+    if legacy:
+        if not _legacy_tutorials_dir_warned:
+            _legacy_tutorials_dir_warned = True
+            logger.warning(
+                "[CONFIG] %s is deprecated; use %s",
+                LEGACY_TUTORIALS_DIR_ENV, TUTORIALS_DIR_ENV,
+            )
+        return LEGACY_TUTORIALS_DIR_ENV, legacy
+    return TUTORIALS_DIR_ENV, ""
+
+
+def get_sdk_dir() -> pathlib.Path:
+    """Return the tutorials folder (``HOOPS_AI_TUTORIALS_DIR``).
+
+    This is the folder holding HOOPS-AI-tutorials and its data package; it must
+    contain the ``packages/`` subdirectory, which is the only part of it this
+    server reads (see ``get_packages_dir``). The deprecated name
+    ``HOOPS_AI_SDK_DIR`` is honoured when the new one is unset (see
+    ``tutorials_dir_setting``).
+
+    The variable is an optional developer convenience: it lets a machine that
+    has the tutorials data package reuse its checkpoints. A redistributed
+    package does not have it, so this is unset there. Callers that depend on it
+    must degrade gracefully when it is unset rather than treating the absence as
+    a hard error. We deliberately never synthesise this path from
+    ``hoops_ai.__file__`` -- nothing lives under that path, so a synthesised
+    value would turn a clean "not configured" into a confusing
+    ``FileNotFoundError`` at the point of use.
+    """
+    name, value = tutorials_dir_setting()
+    if not value:
+        get_required_env(TUTORIALS_DIR_ENV)  # logs and raises EnvConfigError
+    return require_path(pathlib.Path(value), env_name=name)
 
 
 def sdk_dir_configured() -> bool:
-    """Return True when ``HOOPS_AI_SDK_DIR`` points at a usable SDK install.
+    """Return True when the tutorials folder setting points at a usable folder.
 
     Usable means the directory exists *and* holds ``packages/``, because that
-    subdirectory is the only part of an install this server reads. Checking the
-    root alone once called a half-configured directory available, and every
-    caller that acted on that answer then hit a ``PathConfigError`` from
+    subdirectory is the only part of it this server reads. Checking the root
+    alone once called a half-configured directory available, and every caller
+    that acted on that answer then hit a ``PathConfigError`` from
     ``get_packages_dir()``.
 
     Lets default-index consumers check availability without raising, so a
-    package with no SDK install simply omits the built-in default index.
+    package without the tutorials folder simply omits the built-in default index.
     """
-    value = os.environ.get("HOOPS_AI_SDK_DIR")
+    _name, value = tutorials_dir_setting()
     if not value:
         return False
     return (pathlib.Path(value) / "packages").is_dir()
 
 
 def sdk_trained_models_dir() -> Optional[pathlib.Path]:
-    """Return ``<HOOPS_AI_SDK_DIR>/packages/trained_ml_models``, or None.
+    """Return ``<HOOPS_AI_TUTORIALS_DIR>/packages/trained_ml_models``, or None.
 
     Never raises and never checks the leaf directory: this is the optional
-    "reuse the checkpoints of a full install" convenience, so having nowhere to
-    look is an ordinary outcome, not a configuration error. ``get_sdk_dir()``
-    says callers must degrade gracefully when the variable is unset; a variable
-    that is set but points at a directory without ``packages/`` is the same
-    situation and gets the same treatment.
+    "reuse the tutorials checkpoints" convenience, so having nowhere to look is
+    an ordinary outcome, not a configuration error. ``get_sdk_dir()`` says
+    callers must degrade gracefully when the variable is unset; a variable that
+    is set but points at a directory without ``packages/`` is the same situation
+    and gets the same treatment.
     """
     if not sdk_dir_configured():
         return None
-    return pathlib.Path(os.environ["HOOPS_AI_SDK_DIR"]) / "packages" / "trained_ml_models"
+    _name, value = tutorials_dir_setting()
+    return pathlib.Path(value) / "packages" / "trained_ml_models"
 
 
 def get_packages_dir() -> pathlib.Path:
-    """Return ``<HOOPS_AI_SDK_DIR>/packages``."""
+    """Return ``<HOOPS_AI_TUTORIALS_DIR>/packages``."""
+    name, _value = tutorials_dir_setting()
     return require_path(
         get_sdk_dir() / "packages",
-        env_name="HOOPS_AI_SDK_DIR",
+        env_name=name,
         label="packages directory",
     )
 
@@ -314,11 +353,12 @@ def resolve_checkpoint_path() -> pathlib.Path:
 
       1. ``<DATA_ROOT>/models/<name>``
       2. ``<APP_ROOT>/models/<name>``
-      3. ``<HOOPS_AI_SDK_DIR>/packages/trained_ml_models/<name>``
+      3. ``<HOOPS_AI_TUTORIALS_DIR>/packages/trained_ml_models/<name>``
 
-    The third is only consulted when ``HOOPS_AI_SDK_DIR`` points at a directory
-    that actually holds ``packages/``; otherwise it is dropped silently, since
-    reusing an SDK install's checkpoints is a convenience and not having one is
+    The third is only consulted when ``HOOPS_AI_TUTORIALS_DIR`` (or the
+    deprecated ``HOOPS_AI_SDK_DIR``) points at a directory that actually holds
+    ``packages/``; otherwise it is dropped silently, since reusing the tutorials
+    checkpoints is a convenience and not having them is
     normal. The first two are always tried. Other ``*.ckpt`` files sitting next
     to the named one are ignored: naming the file is explicit, so a directory
     holding several tutorial checkpoints is fine. If the named file is in none
@@ -358,7 +398,7 @@ def resolve_checkpoint_path() -> pathlib.Path:
     skipped = (
         ""
         if sdk_models is not None
-        else " The HOOPS_AI_SDK_DIR location was not searched: the variable is "
+        else f" The {TUTORIALS_DIR_ENV} location was not searched: the variable is "
              "unset or does not point at a directory containing 'packages'."
     )
     msg = (
