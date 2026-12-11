@@ -1255,16 +1255,17 @@ def _embed_bodies_for_index(
         # earlier run is recognised as stale.
         batch_started = time.time()
         with intraop_thread_limit(intraop), capture_embed_progress(progress_cb) as live:
-            # show_progress is deliberately left False. The bridge sets it True
-            # to make the bar appear, but measured here on hoops_ai 1.1.0 the
-            # parallel executor draws "Computing embeddings: 0/40 ..." on stderr
-            # even with it False (hoops_ai 1.2 draws "Encoding CAD packs/data:
-            # 0/40 ..." in parallel and still "Computing embeddings" with one
-            # worker), so turning it on risks a second, outer bar
-            # whose counters would interleave with the one we parse. If a future
-            # SDK stops drawing it, progress simply stops advancing -- the run
-            # itself is unaffected.
-            _ = live
+            # show_progress follows the shim, as in hoops_ai_native_bridge
+            # (hoops_ai_bridge.cpp): True only while a progress callback is
+            # listening. The parallel executor's "Encoding CAD packs/data" and
+            # hoops_ai 1.1's "Computing embeddings" bars are drawn on stderr
+            # even with it False, but hoops_ai 1.2's "Embedding bodies" bar
+            # (EmbeddingBatchPipeline._predict_memory) is gated on it, so with
+            # False no inference progress ever reached the job record. Without
+            # a callback the bar stays suppressed. If a future SDK stops
+            # drawing a bar, progress simply stops advancing -- the run itself
+            # is unaffected.
+            kwargs["show_progress"] = bool(live)
             batch = embedder.embed_shape_batch(ordered_paths, **kwargs)
 
         ids = list(getattr(batch, "ids", []) or [])

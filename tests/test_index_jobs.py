@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -103,6 +104,46 @@ class TestJobRecords(_StoreBase):
         self.store.create(kind="k", index_name="b")
         _, total = self.store.list(kind="k", index_name="a")
         self.assertEqual(total, 1)
+
+
+
+class TestWriteRetry(_StoreBase):
+    """os.replace hits WinError 5 while a reader holds the record open."""
+
+    def _flaky_replace(self, failures):
+        real = os.replace
+        calls = {"n": 0}
+
+        def replace(src, dst):
+            calls["n"] += 1
+            if calls["n"] <= failures:
+                raise PermissionError(13, "Access is denied", str(dst))
+            return real(src, dst)
+
+        return replace, calls
+
+    def test_a_transient_sharing_violation_is_retried(self):
+        rec = self.store.create(kind="k")
+        replace, calls = self._flaky_replace(3)
+        with patch.object(jobstore.os, "replace", replace), \
+                patch.object(jobstore.time, "sleep") as sleep:
+            self.store.update(rec["job_id"], summary={"added": 993})
+        self.assertEqual(calls["n"], 4)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(self.store.get(rec["job_id"])["summary"]["added"], 993)
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_the_error_is_raised_once_the_attempts_run_out(self):
+        rec = self.store.create(kind="k")
+        limit = jobstore.JobStore._REPLACE_ATTEMPTS
+        replace, calls = self._flaky_replace(limit)
+        with patch.object(jobstore.os, "replace", replace), \
+                patch.object(jobstore.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                self.store.update(rec["job_id"], summary={"added": 993})
+        self.assertEqual(calls["n"], limit)
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+        self.assertEqual(self.store.get(rec["job_id"])["summary"].get("added", 0), 0)
 
 
 class TestJobExecution(_StoreBase):
@@ -527,6 +568,38 @@ class TestFailureReporting(TestRunIndexAddJob):
         self.assertFalse(ctx.summary.get("report"))
 
 
+    def _ctx_failing_summary(self, failures):
+        ctx = _FakeCtx()
+        real = ctx.set_summary
+        left = {"n": failures}
+
+        def set_summary(**fields):
+            if self.calls and left["n"]:  # only once the files are in the index
+                left["n"] -= 1
+                raise PermissionError(13, "Access is denied", "job.json")
+            real(**fields)
+
+        ctx.set_summary = set_summary
+        return ctx
+
+    def test_a_record_write_failure_after_registration_is_retried(self):
+        # Seen live: the summary write hit WinError 5 and the job ended
+        # "failed" with added: 0 although the files were in the index.
+        self._fake()
+        ctx = self._ctx_failing_summary(1)
+        with self.assertLogs(jobs.logger, level="WARNING"):
+            core.run_index_add_job(ctx, "idx", ["0", "1"])
+        self.assertEqual(ctx.summary["added"], 2)
+        self.assertEqual(ctx.phases[-1], "done")
+
+    def test_a_record_write_that_keeps_failing_does_not_fail_the_job(self):
+        self._fake()
+        ctx = self._ctx_failing_summary(100)
+        with self.assertLogs(jobs.logger, level="ERROR"):
+            core.run_index_add_job(ctx, "idx", ["0", "1"])
+        self.assertEqual(ctx.phases[-1], "done")
+
+
 class TestLiveProgress(TestRunIndexAddJob):
     """Counters parsed from the SDK's bar reach the job record while it runs."""
 
@@ -620,6 +693,45 @@ class TestLiveProgress(TestRunIndexAddJob):
         self.assertEqual(index_jobs._public_job(record).progress.sdk_phase, "")
         record["progress"]["sdk_phase"] = "inference"
         self.assertEqual(index_jobs._public_job(record).progress.sdk_phase, "inference")
+
+
+    def test_the_1_2_bar_sequence_records_inference(self):
+        # Encoding -> one-by-one retry -> inference, as drawn on Windows,
+        # through the real shim, _on_progress and a JobStore record on disk.
+        lines = (
+            "\rEncoding CAD packs: 100%|██████████| 994/994 "
+            "[11:08<00:00,  1.49it/s, pool=1, errors=9, heavy=0]",
+            "\rEncoding CAD packs:  50%|█████     | 4/8 "
+            "[00:20<00:20,  5.00s/it, pool=1, errors=1, heavy=0]",
+            "\rEncoding CAD packs: 100%|██████████| 8/8 "
+            "[00:40<00:00,  5.00s/it, pool=1, errors=1, heavy=0]",
+            "\rEmbedding bodies:   3%|▎         | 36/1268 [00:38<15:02,  1.36it/s]",
+        )
+        snapshots = []
+
+        def add_to_index(name, file_ids, num_workers=None, time_limit=None,
+                         log_dir=None, progress_cb=None):
+            with index_registry.capture_embed_progress(progress_cb):
+                for line in lines:
+                    sys.stderr.write(line)
+                    snapshots.append(dict(store.get(rec["job_id"])["progress"]))
+            return {"name": name, "added": len(file_ids), "updated": 0,
+                    "index_count": len(file_ids), "errors": []}
+
+        index_registry.add_to_index = add_to_index
+        with tempfile.TemporaryDirectory() as tmp:
+            store = jobstore.JobStore(pathlib.Path(tmp))
+            rec = store.create(kind="index_add")
+            ctx = jobstore.JobContext(store, rec["job_id"])
+            core.run_index_add_job(ctx, "idx", ["0", "1"])
+        self.assertEqual(
+            [s.get("sdk_phase") for s in snapshots],
+            ["embedding", "heavy", "heavy", "inference"],
+        )
+        last = snapshots[-1]
+        self.assertEqual(last["phase"], "inference")
+        self.assertEqual((last["phase_done"], last["phase_total"]), (36, 1268))
+        self.assertEqual(last["done"], 8)  # the file count is not overwritten
 
 
 class TestSecondPass(unittest.TestCase):

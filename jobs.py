@@ -34,7 +34,7 @@ import logging
 import pathlib
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import assembly
 import config
@@ -451,6 +451,23 @@ def run_index_add_job(
     )
     timings["embed_seconds"] = round(time.perf_counter() - t0, 3)
 
+    # From here on the files are in the index, so a record write that still
+    # fails after JobStore._write's own retries must not turn the job into
+    # "failed" (it once did, reporting added: 0 for 993 registered files).
+    # A dropped write is logged and tried once more before the job ends.
+    dropped_writes: list[tuple[Callable[..., Any], dict[str, Any]]] = []
+
+    def _record(write: Callable[..., Any], **fields: Any) -> None:
+        try:
+            write(**fields)
+        except OSError as exc:
+            logger.warning(
+                "[JOB] index '%s': could not update job %s (%s); retrying "
+                "before the job ends: %s",
+                name, ctx.job_id, getattr(write, "__name__", "write"), exc,
+            )
+            dropped_writes.append((write, fields))
+
     # too_heavy_files.log must be read now: the next embedding call overwrites it.
     heavy_flagged = storage.read_too_heavy_files(artifacts)
     # The SDK logs its own stored paths; the report shows the client's names.
@@ -534,8 +551,8 @@ def run_index_add_job(
             name, len(retry_ids), r_workers, r_limit,
         )
         current_pass["value"] = 2
-        ctx.set_total(len(retry_ids))
-        ctx.set_progress(**{
+        _record(ctx.set_total, total=len(retry_ids))
+        _record(ctx.set_progress, **{
             "pass": 2, "phase": "retry", "done": 0, "errors": 0, "heavy": 0,
             "phase_done": 0, "phase_total": 0, "sdk_phase": "",
         })
@@ -599,20 +616,22 @@ def run_index_add_job(
             name, seconds2, entry["added"], len(retry_ids), entry["failed"],
         )
 
-    ctx.add_errors(errors)
+    _record(ctx.add_errors, errors=errors)
     # Absolute, not incremental: the live callback above has already been moving
     # progress.done, so incrementing here would count the batch twice.
-    ctx.set_total(total)
-    ctx.set_progress(
+    _record(ctx.set_total, total=total)
+    _record(
+        ctx.set_progress,
         done=total, errors=len(errors), heavy=len(heavy_flagged),
         **{"pass": len(passes)},
     )
-    ctx.set_summary(
+    _record(
+        ctx.set_summary,
         added=added, updated=updated, failed=len(errors), skipped=0,
         index_count=index_count, heavy_flagged=len(heavy_flagged),
         retryable=retryable, passes=passes,
     )
-    ctx.set_timings(**timings)
+    _record(ctx.set_timings, **timings)
 
     failed_ids = {str(e.get("file_id") or "") for e in errors}
     # This run's own accounting, from what the caller sent with the job. No
@@ -631,13 +650,14 @@ def run_index_add_job(
         # added + failed, which answers a different question -- how embedding
         # went -- and reported 41 collapsed copies for a run that had none.
         submitted = len(report_added) + len(errors)
-        ctx.set_summary(
+        _record(
+            ctx.set_summary,
             selected=int(selected_count),
             submitted=submitted,
             collapsed=max(0, int(selected_count) - submitted),
         )
     if collapsed:
-        ctx.set_summary(collapsed_copies=redundant)
+        _record(ctx.set_summary, collapsed_copies=redundant)
     try:
         _write_add_job_report(
             artifacts / "report.txt",
@@ -658,7 +678,16 @@ def run_index_add_job(
     except Exception as exc:  # a missing report must never fail a good job
         logger.warning("[JOB] could not write report for job %s: %s", ctx.job_id, exc)
 
-    ctx.set_phase("done")
+    _record(ctx.set_phase, phase="done")
+    for write, fields in dropped_writes:
+        try:
+            write(**fields)
+        except OSError as exc:
+            logger.error(
+                "[JOB] index '%s': job %s record is incomplete (%s not saved); "
+                "the files are registered: %s",
+                name, ctx.job_id, getattr(write, "__name__", "write"), exc,
+            )
 
     # The job has just changed the .faiss mtime, invalidating any cached
     # assembly matcher. Rebuild it off the job thread so the job is reported

@@ -143,15 +143,32 @@ class JobStore:
         if artifacts.is_dir():
             shutil.rmtree(artifacts, ignore_errors=True)
 
+    # os.replace attempts in _write; the waits between them add up to ~0.9 s.
+    _REPLACE_ATTEMPTS = 10
+    _REPLACE_BACKOFF_SECONDS = 0.02
+
     def _write(self, record: dict) -> None:
-        """Persist *record* atomically so a crash never leaves half a record."""
+        """Persist *record* atomically so a crash never leaves half a record.
+
+        The mirror image of :meth:`_load`: on Windows ``os.replace`` fails with
+        ``PermissionError`` (WinError 5) while a reader -- a client polling the
+        job, or a virus scanner -- has the target open. That is transient, so
+        the rename is retried with a short, growing wait before giving up.
+        """
         self.root.mkdir(parents=True, exist_ok=True)
         path = self._path(record["job_id"])
         tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
         try:
             with tmp.open("w", encoding="utf-8") as fh:
                 json.dump(record, fh, ensure_ascii=False)
-            os.replace(tmp, path)
+            for attempt in range(self._REPLACE_ATTEMPTS):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt + 1 >= self._REPLACE_ATTEMPTS:
+                        raise
+                    time.sleep(self._REPLACE_BACKOFF_SECONDS * (attempt + 1))
         finally:
             tmp.unlink(missing_ok=True)
 

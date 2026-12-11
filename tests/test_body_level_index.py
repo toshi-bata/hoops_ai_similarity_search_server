@@ -377,6 +377,59 @@ class TestEmbedBodiesMissingFiles(unittest.TestCase):
         self.assertNotIn("format may have changed", joined)
 
 
+    # hoops_ai 1.2's bars as one parallel run draws them on Windows: packs,
+    # the one-by-one retry of the failed packs, then inference -- which the
+    # SDK draws only with show_progress=True.
+    _BARS_1_2 = (
+        "\rEncoding CAD packs: 100%|██████████| 3/3 "
+        "[00:11<00:00,  3.70s/it, pool=1, errors=1, heavy=0]",
+        "\rEncoding CAD packs: 100%|██████████| 1/1 "
+        "[00:02<00:00,  2.00s/it, pool=1, errors=0, heavy=0]",
+        "\rEmbedding bodies:   3%|▎         | 36/1268 [00:38<15:02,  1.36it/s]",
+    )
+
+    def _install_drawing_embedder(self):
+        import numpy as np
+
+        seen_flags = []
+
+        def _embed_shape_batch(paths, show_progress=False, specifications=None, **kwargs):
+            seen_flags.append(show_progress)
+            for line in self._BARS_1_2:
+                if show_progress or not line.startswith("\rEmbedding bodies"):
+                    sys.stderr.write(line)
+            return SimpleNamespace(
+                ids=list(paths), values=np.ones((len(paths), 4), dtype=np.float32),
+                metadata={"kind": ["part"] * len(paths)},
+            )
+
+        embeddings.get_embedder = lambda: SimpleNamespace(
+            model_name="fake-model", embed_shape_batch=_embed_shape_batch
+        )
+        return seen_flags
+
+    def test_show_progress_is_on_only_while_progress_is_captured(self):
+        flags = self._install_drawing_embedder()
+        index_registry._embed_bodies_for_index(self.fids, "idx")
+        index_registry._embed_bodies_for_index(
+            self.fids, "idx", progress_cb=lambda *a: None
+        )
+        self.assertEqual(flags, [False, True])
+
+    def test_inference_bar_reaches_the_progress_callback(self):
+        # hoops_ai 1.2 gates "Embedding bodies" on show_progress; with it off
+        # the job record never saw the inference phase.
+        self._install_drawing_embedder()
+        seen = []
+        index_registry._embed_bodies_for_index(
+            self.fids, "idx", progress_cb=lambda *a: seen.append(a)
+        )
+        self.assertEqual(
+            [s[:3] for s in seen],
+            [("embedding", 3, 3), ("heavy", 1, 1), ("inference", 36, 1268)],
+        )
+
+
 class TestEmbedBodiesAssetSources(unittest.TestCase):
     """Per-body png/kind/obb from hoops_ai 1.2 ``batch.bodies`` and 1.1 metadata."""
 
