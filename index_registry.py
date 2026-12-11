@@ -434,8 +434,9 @@ def _embed_error_detail(
 # _MODEL_FOOTPRINT_MB_DEFAULT for what that measures out at), so peak RSS
 # grows roughly linearly with the worker count.
 #
-# With HOOPS_AI_INTRAOP_THREADS >= 1 (the default is 1) each worker runs one
-# BLAS/OpenMP thread, so the logical processor count is the ceiling:
+# With HOOPS_AI_INTRAOP_THREADS >= 1 (the default is 0, no cap) each worker
+# runs that many BLAS/OpenMP threads, so the logical processor count is the
+# ceiling:
 #     workers = min(logical processors,
 #                   (free RAM - 10% of total RAM) / model footprint,
 #                   file count)
@@ -446,10 +447,11 @@ def _embed_error_detail(
 #
 # The older plateau (light parts peaked at 12 on a 14-core machine; heavy
 # assemblies peaked at 12 on a 16-core machine, and 16/20/24 were each slower
-# than 8) was measured BEFORE the intra-op limit, when every worker also ran a
-# full set of BLAS threads and oversubscribed the cores. It no longer applies
-# with the limit on. It still describes the unlimited case, so with
-# HOOPS_AI_INTRAOP_THREADS=0 the ceiling stays the physical core count.
+# than 8) was measured without the intra-op limit, when every worker also ran
+# a full set of BLAS threads and oversubscribed the cores. It does not apply
+# with the limit on. It is still what the unlimited case is sized by, so with
+# HOOPS_AI_INTRAOP_THREADS=0 -- the default -- the ceiling is the physical
+# core count.
 #
 # HOOPS_AI_MAX_WORKERS is a cap only when it is set; unset means no cap.
 # The three variable names below are the ones hoops_ai and the bridge already
@@ -568,8 +570,8 @@ def _size_workers(file_count, footprint_factor: int = 1) -> dict[str, Any]:
         "HOOPS_AI_MODEL_FOOTPRINT_MB", _MODEL_FOOTPRINT_MB_DEFAULT, minimum=1
     )
     factor = max(1, int(footprint_factor))
-    # With one intra-op thread per worker the logical processors are usable;
-    # without the limit each worker multi-threads, so stay at physical cores.
+    # With the intra-op limit set the logical processors are usable; without
+    # it (the default) each worker multi-threads, so stay at physical cores.
     if intraop_threads() >= 1:
         core_cap, cores_measured = max(1, os.cpu_count() or 1), True
         cores_kind = "logical"
@@ -616,10 +618,11 @@ def _size_workers(file_count, footprint_factor: int = 1) -> dict[str, Any]:
 def compute_auto_workers(file_count: int) -> int:
     """Choose a worker count for *file_count* files.
 
-    ``min(logical_processors, (free_RAM - 10% of total) / model_footprint,
+    ``min(physical_cores, (free_RAM - 10% of total) / model_footprint,
     file_count)`` -- and ``HOOPS_AI_MAX_WORKERS`` as a further cap only when it
-    is set. With ``HOOPS_AI_INTRAOP_THREADS=0`` the processor bound is the
-    physical core count instead. Never exceeding the file count keeps idle
+    is set. With ``HOOPS_AI_INTRAOP_THREADS`` set to 1 or more the processor
+    bound is the logical processor count instead (the default, 0, leaves the
+    physical core count in place). Never exceeding the file count keeps idle
     workers from paying the checkpoint load for nothing.
 
     This is only consulted when the caller passes no explicit worker count. An
@@ -629,7 +632,7 @@ def compute_auto_workers(file_count: int) -> int:
     Deliberately never returns ``None`` (which would let the SDK auto-detect
     across all logical cores): that oversubscribes RAM.
 
-    Once ``HOOPS_AI_INTRAOP_THREADS`` pins each worker to one intra-op thread
+    When ``HOOPS_AI_INTRAOP_THREADS`` pins each worker to one intra-op thread
     (see :func:`intraop_threads`) the logical processor count is the measured
     optimum (forum article 5253: 32 workers on 32 logical processors was 2.25x
     faster than the best capped run), and free RAM is what normally decides on

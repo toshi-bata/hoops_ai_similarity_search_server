@@ -300,6 +300,9 @@ cp .env.example .env
 は、いずれも妥当な既定値を持ち、1箇所にまとめてあります。`config.py` の先頭付近にある
 **Environment variable reference** ブロックです。これらも同じように環境変数や `.env` で
 設定できます。ここに重複して載せていないだけです。
+このうち `HOOPS_AI_INTRAOP_THREADS`（埋め込みワーカーごとの BLAS/OpenMP スレッド数）は、
+既定では上限をかけません。お使いのマシンで埋め込みワーカーが CPU コアを取り合うときだけ、
+1 以上を設定してください。
 
 `.env` の例:
 
@@ -1359,7 +1362,7 @@ GET    /similarity/embedding-plan?file_count=N      # ジョブが実際に使�
 | `file_ids` | `string[]` | 既にストアにアップロード済みの CAD ファイルの `file_id`（標準的な経路）。 |
 | `zip_file_id` | `string` | 展開して登録する、アップロード済み ZIP アーカイブの `file_id`。 |
 | `server_paths` | `string[]` | **サーバーマシン上** のパス。オペレーターのシードのみ。`HOOPS_AI_ALLOW_SERVER_PATHS=true` でない限り **403** を返します。 |
-| `workers` | `int` | 並列埋め込みワーカー数。省略すると自動でサイズ決定します。論理プロセッサ数（`HOOPS_AI_INTRAOP_THREADS=0` のときは物理コア数）、`(空き RAM − 全メモリの 10%) ÷ HOOPS_AI_MODEL_FOOTPRINT_MB`（既定 1 ワーカーあたり 768 MB）、ファイル数のうち最小の値です。`HOOPS_AI_MAX_WORKERS` は設定したときだけ上限になり、既定の上限はありません。 |
+| `workers` | `int` | 並列埋め込みワーカー数。省略すると自動でサイズ決定します。物理コア数（`HOOPS_AI_INTRAOP_THREADS` に 1 以上を設定したときは論理プロセッサ数）、`(空き RAM − 全メモリの 10%) ÷ HOOPS_AI_MODEL_FOOTPRINT_MB`（既定 1 ワーカーあたり 768 MB）、ファイル数のうち最小の値です。`HOOPS_AI_MAX_WORKERS` は設定したときだけ上限になり、既定の上限はありません。 |
 | `time_limit` | `int` | ファイルごとの埋め込み予算（秒）。省略すると `HOOPS_AI_EMBED_TIME_LIMIT`、それも無ければ SDK の 120 秒を使います。超過したファイルは `retryable=true` として報告されます。 |
 | `retry_timeouts` | `bool` | 既定は `false`。`true` なら、1パス目の再試行可能な失敗（恒久的なエラーは対象外）に対して 2パス目を行い、最終的な状態を報告します。 |
 | `retry_workers` | `int` | 2パス目のワーカー数。省略すると、再試行するファイル数に合わせて `GET /similarity/embedding-plan` の `retry_pass` と同じ方法で決めます。その件数を超えることはありません。 |

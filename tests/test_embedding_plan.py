@@ -265,10 +265,16 @@ class TestSizingRule(unittest.TestCase):
         mem = SimpleNamespace(available=int(free_gib * self.GIB),
                               total=int(total_gib * self.GIB))
         fake_psutil = SimpleNamespace(virtual_memory=lambda: mem)
+        # intraop=None reads HOOPS_AI_INTRAOP_THREADS from *env* for real.
+        intraop_patch = (
+            patch.object(index_registry, "intraop_threads", return_value=intraop)
+            if intraop is not None
+            else patch.object(index_registry, "intraop_threads", index_registry.intraop_threads)
+        )
         with patch.dict(os.environ, dict(ENV, **(env or {})), clear=True), \
                 patch.dict(sys.modules, {"psutil": fake_psutil}), \
                 patch.object(index_registry.os, "cpu_count", return_value=logical), \
-                patch.object(index_registry, "intraop_threads", return_value=intraop), \
+                intraop_patch, \
                 patch.object(index_registry, "_physical_core_cap",
                              return_value=(physical, True)):
             return index_registry._size_workers(files, footprint_factor=factor)
@@ -293,6 +299,15 @@ class TestSizingRule(unittest.TestCase):
         out = self._size(32, 200, 256, intraop=0, physical=16)
         self.assertEqual(out["workers"], 16)
         self.assertEqual(out["cores_kind"], "physical")
+
+    def test_by_default_the_bound_is_the_physical_core_count(self):
+        out = self._size(32, 200, 256, intraop=None, physical=16)
+        self.assertEqual((out["workers"], out["cores_kind"]), (16, "physical"))
+
+    def test_an_intraop_cap_from_the_environment_uses_logical_processors(self):
+        out = self._size(32, 200, 256, intraop=None, physical=16,
+                         env={"HOOPS_AI_INTRAOP_THREADS": "1"})
+        self.assertEqual((out["workers"], out["cores_kind"]), (32, "logical"))
 
     def test_file_count_bounds_the_pool(self):
         self.assertEqual(self._size(32, 200, 256, files=5)["workers"], 5)

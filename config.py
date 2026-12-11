@@ -114,7 +114,7 @@ logger = logging.getLogger(__name__)
 #   HOOPS_AI_MODEL_FOOTPRINT_MB      index_registry.py  Assumed per-worker RSS for RAM sizing (default 768).
 #   HOOPS_AI_MIN_FILES_PARALLEL      index_registry.py  Force one worker below this file count.
 #   HOOPS_AI_EMBED_TIME_LIMIT        index_registry.py  Per-file embedding budget (s); 0 = SDK's.
-#   HOOPS_AI_INTRAOP_THREADS         embeddings.py   BLAS/OpenMP threads per embedding worker.
+#   HOOPS_AI_INTRAOP_THREADS         embeddings.py   BLAS/OpenMP thread cap per embedding worker (default 0 = no cap; set 1+ only when needed).
 #   HOOPS_AI_ALLOW_SERVER_PATHS      storage.py      Allow jobs to read server_paths (403 gate).
 #   HOOPS_AI_SEARCH_CACHE            search.py       In-process part-search cache (0 disables).
 #   HOOPS_AI_SEARCH_CACHE_MAX        search.py       Max cached search responses (LRU).
@@ -122,7 +122,7 @@ logger = logging.getLogger(__name__)
 #
 # Managed by the server (set, not read as config): OMP_NUM_THREADS,
 # MKL_NUM_THREADS, OPENBLAS_NUM_THREADS -- embeddings.py sets these on each
-# spawned worker to enforce HOOPS_AI_INTRAOP_THREADS.
+# spawned worker to enforce HOOPS_AI_INTRAOP_THREADS when it is 1 or more.
 #
 # Build/seed tooling only (never read by the running server): HOOPS_AI_HOME and
 # HOOPS_AI_LICENSE_BUILD (tools/ build and seeding scripts), HOOPS_AI_VENV

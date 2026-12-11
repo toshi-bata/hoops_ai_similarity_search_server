@@ -78,22 +78,21 @@ _embedding_cache_mutex = threading.Lock()
 
 # The intra-op (BLAS/OpenMP) thread cap for embedding workers.
 #
-# ``embed_shape_batch`` is CPU-bound and spawns one worker process per
-# num_workers. Each worker, left to the library default, starts a full
-# complement of intra-op threads (one per core) for numpy/torch/FAISS math. Past
-# a few workers this makes "num_workers x cores" threads contend for the same
-# physical cores; the context-switch overhead drags every worker down, so
-# throughput plateaus then collapses (a 16-core host measured ~10.8 files/s at
-# 12 workers falling to ~5.6 at 40). Pinning each worker to a single intra-op
-# thread removes the collapse and raises the peak (~14 files/s at 16 workers,
-# still ~12 at 40): "many workers x one thread each" beats "few workers x many
-# threads" at equal total threads. The optimum is num_workers ~ physical cores
-# with intra-op = 1.
+# ``embed_shape_batch`` spawns one worker process per num_workers; each worker,
+# left to the library default, starts one intra-op thread per core for
+# numpy/torch/FAISS math. The cap is off by default
+# (HOOPS_AI_INTRAOP_THREADS=0). Measured on an AWS g6.8xlarge with 10,715
+# files and 16 workers, the encoding stage took the same time with a cap of 1
+# and without one (11:11 both): the workers no longer contend for the cores.
+# The cap did cost the CPU inference that embed_shape_batch runs in this
+# process after encoding: 28:02 with a cap of 1 against 8:46 without, 3.2x
+# slower. Setting HOOPS_AI_INTRAOP_THREADS to 1 or more still applies the cap
+# around each embed_shape_batch call, for a host where the workers do contend.
 #
-# These are the variable names each math library reads at import time. Setting
-# them just before the batch and clearing them just after confines the cap to
-# the freshly spawned workers -- the already-imported libraries in this parent
-# server process (FAISS search, shape-map projection) keep their own threading.
+# These are the variable names each math library reads. They are set just
+# before the batch and cleared just after, aiming the cap at the freshly
+# spawned workers; as the inference figure above shows, work done in this
+# process during the batch can still pick it up.
 _INTRAOP_ENV_VARS = (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
@@ -101,17 +100,18 @@ _INTRAOP_ENV_VARS = (
     "NUMEXPR_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
 )
-_INTRAOP_THREADS_DEFAULT = 1
+_INTRAOP_THREADS_DEFAULT = 0
 
 
 def intraop_threads() -> int:
     """Per-worker BLAS/OpenMP thread cap for embedding, from
     ``HOOPS_AI_INTRAOP_THREADS``.
 
-    Defaults to ``1`` (see :data:`_INTRAOP_ENV_VARS`): the fastest embedding
-    configuration is many workers with one intra-op thread each. ``0`` disables
-    the cap -- every worker is left at the library default, i.e. the behaviour
-    before this setting existed -- for A/B comparison or unusual corpora.
+    Defaults to ``0``: no cap, every worker and the in-process inference keep
+    the library default (see :data:`_INTRAOP_ENV_VARS`). A value of ``1`` or
+    more pins the BLAS/OpenMP threads to that number for the duration of each
+    ``embed_shape_batch`` call; set it only on a host where the workers
+    measurably contend for cores.
     """
     return config._env_int("HOOPS_AI_INTRAOP_THREADS", _INTRAOP_THREADS_DEFAULT, minimum=0)
 

@@ -16,11 +16,15 @@ import core
 
 
 class IntraopThreadsSetting(unittest.TestCase):
-    """intraop_threads() reads HOOPS_AI_INTRAOP_THREADS, defaulting to 1."""
+    """intraop_threads() reads HOOPS_AI_INTRAOP_THREADS, defaulting to 0 (no cap)."""
 
-    def test_default_is_one(self):
+    def test_default_is_no_cap(self):
         env = {k: v for k, v in os.environ.items() if k != "HOOPS_AI_INTRAOP_THREADS"}
         with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(core.intraop_threads(), 0)
+
+    def test_one_from_the_environment_turns_the_cap_on(self):
+        with patch.dict(os.environ, {"HOOPS_AI_INTRAOP_THREADS": "1"}, clear=False):
             self.assertEqual(core.intraop_threads(), 1)
 
     def test_explicit_value_honoured(self):
@@ -33,7 +37,7 @@ class IntraopThreadsSetting(unittest.TestCase):
 
     def test_invalid_falls_back_to_default(self):
         with patch.dict(os.environ, {"HOOPS_AI_INTRAOP_THREADS": "not-a-number"}, clear=False):
-            self.assertEqual(core.intraop_threads(), 1)
+            self.assertEqual(core.intraop_threads(), 0)
 
 
 class IntraopThreadLimitContext(unittest.TestCase):

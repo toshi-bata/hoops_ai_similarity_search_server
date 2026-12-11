@@ -302,6 +302,9 @@ worker sizing, embedding intra-op threads, search-cache and diagnostic flags)
 keeps a sensible default and is catalogued in one place: the **Environment
 variable reference** block near the top of `config.py`. Set any of them through
 the environment or `.env` in the same way; they are simply not repeated here.
+One of them, `HOOPS_AI_INTRAOP_THREADS` (BLAS/OpenMP threads per embedding
+worker), applies no cap by default; set it to 1 or more only when the embedding
+workers contend for CPU cores on your host.
 
 Example `.env`:
 
@@ -1388,7 +1391,7 @@ tuning:
 | `file_ids` | `string[]` | `file_id`s of CAD files already uploaded to the store (the standard route). |
 | `zip_file_id` | `string` | `file_id` of an already-uploaded ZIP archive to expand and register. |
 | `server_paths` | `string[]` | Paths **on the server machine**. Operator seeding only; returns **403** unless `HOOPS_AI_ALLOW_SERVER_PATHS=true`. |
-| `workers` | `int` | Parallel embedding workers. Omit to size automatically: the smaller of the logical processor count (physical cores when `HOOPS_AI_INTRAOP_THREADS=0`), `(free RAM − 10% of total RAM) ÷ HOOPS_AI_MODEL_FOOTPRINT_MB` (default 768 MB per worker) and the file count. `HOOPS_AI_MAX_WORKERS` adds a cap only when it is set; there is no default cap. |
+| `workers` | `int` | Parallel embedding workers. Omit to size automatically: the smaller of the physical core count (the logical processor count when `HOOPS_AI_INTRAOP_THREADS` is set to 1 or more), `(free RAM − 10% of total RAM) ÷ HOOPS_AI_MODEL_FOOTPRINT_MB` (default 768 MB per worker) and the file count. `HOOPS_AI_MAX_WORKERS` adds a cap only when it is set; there is no default cap. |
 | `time_limit` | `int` | Per-file embedding budget in seconds. Omit to use `HOOPS_AI_EMBED_TIME_LIMIT`, else the SDK's 120 s. Files that exceed it are reported with `retryable=true`. |
 | `retry_timeouts` | `bool` | Default `false`. When `true`, the job runs a second pass over the retryable failures of the first (never over permanent errors) and reports the final state. |
 | `retry_workers` | `int` | Workers for the second pass. Omit to size it for the number of files being retried, as `retry_pass` of `GET /similarity/embedding-plan` does. Never more than that number. |
