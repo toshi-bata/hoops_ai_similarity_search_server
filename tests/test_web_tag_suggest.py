@@ -52,6 +52,17 @@ class WebTagSuggestModelTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_tag_options_by_name(self):
+        out = self.run_js(
+            "return m.tagOptionsByName(["
+            "{tag: 'Spur gear', accept: 72, review: 111},"
+            "{tag: 'angle bracket', accept: 1, review: 1},"
+            "{tag: 'Bracket', accept: 45, review: 44},"
+            "{tag: 'Angle bracket', accept: 26, review: 17},"
+            "null]).map((r) => r.tag);"
+        )
+        self.assertEqual(out, ["Angle bracket", "angle bracket", "Bracket", "Spur gear"])
+
     def test_rank_label_per_tag_global_and_absent(self):
         out = self.run_js(
             "return ["

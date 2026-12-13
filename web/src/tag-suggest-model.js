@@ -139,6 +139,19 @@ export function tagCounts(suggestions) {
   );
 }
 
+// The Tag filter's entries in name order (case-insensitive, then exact), so a
+// tag is found by its name rather than by how many suggestions it has. The
+// counts stay in each label. by_tag itself keeps the server's order.
+export function tagOptionsByName(byTag) {
+  const rows = Array.isArray(byTag) ? byTag.filter((r) => r && typeof r.tag === 'string') : [];
+  return [...rows].sort((a, b) => {
+    const x = a.tag.toLocaleLowerCase();
+    const y = b.tag.toLocaleLowerCase();
+    if (x !== y) return x < y ? -1 : 1;
+    return a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0;
+  });
+}
+
 // "bolt (12 / 3)": a Tag filter entry, accept count then review count.
 export function tagOptionLabel(row) {
   return `${row.tag} (${row.accept} / ${row.review})`;

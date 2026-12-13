@@ -838,7 +838,7 @@ the untagged file as A (base) and the source as B (added), showing the row's
 similarity; the Suggestions tab is left as it was.
 
 The **Tag** list narrows the view to one tag, listed as "tag (accept / review)"
-with the most suggestions first. Ticks survive switching tags, but
+in name order (case-insensitive). Ticks survive switching tags, but
 **Adopt checked** (and its count) covers only the ticked rows on screen.
 **Adopt checked** saves those rows in one write and then computes the list
 again, because the newly tagged files can now lend their

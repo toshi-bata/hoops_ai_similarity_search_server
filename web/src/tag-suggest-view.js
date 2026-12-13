@@ -33,6 +33,7 @@ import {
   rankTitle,
   perTagHead,
   tagCounts,
+  tagOptionsByName,
   tagOptionLabel,
   filterByTag,
   visibleAdoptItems,
@@ -95,8 +96,8 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
     if (list) for (const el of list.querySelectorAll('.suggest-accept-one')) el.disabled = busy;
   }
 
-  // "All tags" plus every tag with suggestions, most first. The selection is
-  // kept while its tag still has suggestions.
+  // "All tags" plus every tag with suggestions, in name order. The selection
+  // is kept while its tag still has suggestions.
   function renderTagSelect() {
     if (!tagSelect) return;
     if (selectedTag && !byTag.some((row) => row.tag === selectedTag)) selectedTag = '';
@@ -104,7 +105,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
     all.value = '';
     all.textContent = 'All tags';
     const options = [all];
-    for (const row of byTag) {
+    for (const row of tagOptionsByName(byTag)) {
       const option = document.createElement('option');
       option.value = row.tag;
       option.textContent = tagOptionLabel(row);
