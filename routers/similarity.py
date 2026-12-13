@@ -760,12 +760,37 @@ class TagSuggestion(BaseModel):
     source_name: Optional[str] = None
     similarity: float = Field(description="Cosine of the two files' mean body vectors.")
     status: Literal["accept", "review"]
+    accept_threshold: Optional[float] = Field(
+        None, description="thresholds=per_tag only: the accept threshold this row was judged by."
+    )
+    review_threshold: Optional[float] = Field(
+        None, description="thresholds=per_tag only: the review threshold this row was judged by."
+    )
+    thresholds_from: Optional[str] = Field(
+        None,
+        description=(
+            "thresholds=per_tag only: the tag whose own thresholds applied, or "
+            "'global' when none of the source's tags has enough members."
+        ),
+    )
+    tag_rank: Optional[float] = Field(
+        None,
+        description=(
+            "thresholds=per_tag only: fraction (0-1) of that tag's members whose "
+            "nearest member is less similar than this row's similarity. Null "
+            "when the global thresholds applied."
+        ),
+    )
 
 
 class TagSuggestionTagCount(BaseModel):
     tag: str
     accept: int
     review: int
+    members: Optional[int] = Field(None, description="thresholds=per_tag: members of the tag the thresholds were read from.")
+    accept_threshold: Optional[float] = Field(None, description="thresholds=per_tag: the tag's own accept threshold.")
+    review_threshold: Optional[float] = Field(None, description="thresholds=per_tag: the tag's own review threshold.")
+    median: Optional[float] = Field(None, description="thresholds=per_tag: median similarity of a member to its nearest member.")
 
 
 class TagSuggestionSummary(BaseModel):
@@ -793,6 +818,14 @@ class TagSuggestionsResponse(BaseModel):
     review: float
     kind: str
     tag: Optional[str] = Field(None, description="The tag filter applied, if any.")
+    thresholds: str = Field("global", description="'global' or 'per_tag'.")
+    per_tag: Optional[dict] = Field(
+        None,
+        description=(
+            "thresholds=per_tag only: {min_members, accept_quantile, review_floor}, "
+            "the rule each tag's thresholds were derived by."
+        ),
+    )
     summary: TagSuggestionSummary
     suggestions: list[TagSuggestion]
 
@@ -2553,6 +2586,15 @@ def get_index_tag_suggestions(
             "summary.by_tag still counts every tag."
         ),
     ),
+    thresholds: Literal["global", "per_tag"] = Query(
+        "global",
+        description=(
+            "'global': one accept/review pair for every tag. 'per_tag': each "
+            "tag's own pair, read from its members' similarity to their nearest "
+            "member (accept = 10th percentile, review = minimum, floor 0.30); "
+            "accept/review then apply only to tags with fewer than 5 members."
+        ),
+    ),
 ):
     """Offer each untagged file the tags of its most similar tagged file.
 
@@ -2567,7 +2609,8 @@ def get_index_tag_suggestions(
     _validate_name_or_raise(name)
     try:
         result = tag_suggest.compute_tag_suggestions(
-            name, accept=accept, review=review, kind=kind, limit=limit, tag=tag
+            name, accept=accept, review=review, kind=kind, limit=limit, tag=tag,
+            thresholds=thresholds,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

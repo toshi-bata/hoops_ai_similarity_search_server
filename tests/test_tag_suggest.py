@@ -370,5 +370,165 @@ class TestEndpoints(_SuggestBase):
         self.assertEqual(stale.status_code, 412)
 
 
+# Per-tag thresholds. Six "bracket" members sit 45 degrees apart in one plane,
+# so every member's nearest other member is at cos 45 deg = 0.7071: the tag's
+# own accept and review are both 0.7071. "pin" has two members only, too few
+# for its own thresholds, so it keeps the global (legacy 0.94 / 0.92) pair.
+def _in_plane(deg):
+    r = np.deg2rad(deg)
+    v = np.zeros(8, dtype=np.float32)
+    v[0], v[1] = np.cos(r), np.sin(r)
+    return v
+
+
+B = ["%02d" % i + "b" * 62 for i in range(6)]       # bracket members
+P1, P2 = "e" * 64, "f" * 64                            # pin members
+UA, UB, UC, UD = ("9" * 63 + c for c in "abcd")
+COS45 = float(np.cos(np.deg2rad(45)))
+PER_TAG_VECTORS = {
+    **{b: _in_plane(45 * i) for i, b in enumerate(B)},
+    P1: np.eye(8, dtype=np.float32)[4],
+    P2: _vec_at(np.eye(8)[4], np.eye(8)[5], 0.99),
+    UA: _in_plane(10),                                  # 0.985 to B[0]
+    UB: _in_plane(22.5),                                # 0.924 to B[0]/B[1]
+    UC: _vec_at(_in_plane(0), np.eye(8)[6], 0.60),      # 0.60 to B[0]
+    UD: _vec_at(np.eye(8)[4], np.eye(8)[7], 0.93),      # 0.93 to P1
+}
+
+
+class TestTagStats(unittest.TestCase):
+    def test_nearest_member_per_tag_and_kind(self):
+        ids = sorted(PER_TAG_VECTORS)
+        agg = np.stack([PER_TAG_VECTORS[i] for i in ids])
+        tags_map = {b: ["bracket"] for b in B}
+        tags_map.update({P1: ["pin"], P2: ["pin"]})
+        stats = tag_suggest.tag_stats(ids, agg, {}, tags_map)
+        self.assertEqual(set(stats), {("part", "bracket"), ("part", "pin")})
+        self.assertEqual(len(stats[("part", "bracket")]), 6)
+        for v in stats[("part", "bracket")]:
+            self.assertAlmostEqual(v, COS45, places=5)
+        self.assertAlmostEqual(stats[("part", "pin")][0], 0.99, places=5)
+
+    def test_single_member_tags_have_no_stats(self):
+        stats = tag_suggest.tag_stats([T1], np.stack([E[0]]), {}, {T1: ["bolt"]})
+        self.assertEqual(stats, {})
+
+    def test_thresholds_quantile_floor_and_min_members(self):
+        values = sorted([0.2, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.97, 0.98, 0.99, 1.0])
+        table = tag_suggest.per_tag_thresholds(
+            {("part", "t"): values, ("part", "few"): [0.1, 0.2]}, 0.85, 0.8
+        )
+        self.assertNotIn(("part", "few"), table)
+        th = table[("part", "t")]
+        self.assertAlmostEqual(th["accept"], 0.5, places=4)      # 10th percentile
+        self.assertAlmostEqual(th["review"], 0.3, places=4)      # min 0.2 -> floor
+        self.assertEqual(th["members"], 11)
+        self.assertAlmostEqual(th["median"], 0.9, places=4)
+
+    def test_review_never_exceeds_accept(self):
+        table = tag_suggest.per_tag_thresholds({("part", "t"): [0.1] * 5}, 0.85, 0.8)
+        th = table[("part", "t")]
+        self.assertLessEqual(th["review"], th["accept"])
+
+    def test_rank(self):
+        self.assertEqual(tag_suggest._tag_rank([0.5, 0.6, 0.7, 0.8], 0.65), 0.5)
+        self.assertEqual(tag_suggest._tag_rank([0.5, 0.6, 0.7, 0.8], 0.9), 1.0)
+        self.assertEqual(tag_suggest._tag_rank([0.5, 0.6, 0.7, 0.8], 0.4), 0.0)
+
+
+class TestPerTagSuggestions(_SuggestBase):
+    def setUp(self):
+        super().setUp()
+        self.vectors = dict(PER_TAG_VECTORS)
+        self.registered = set(self.vectors)
+        mapping = {b: ["bracket"] for b in B}
+        mapping.update({P1: ["pin"], P2: ["pin"]})
+        self.write_tags(mapping)
+        tag_suggest.clear_cache()
+
+    def rows(self, **kw):
+        out = tag_suggest.compute_tag_suggestions(self.NAME, **kw)
+        return out, {s["file_id"]: s for s in out["suggestions"]}
+
+    def test_global_mode_is_unchanged(self):
+        out, rows = self.rows()
+        self.assertEqual(out["thresholds"], "global")
+        self.assertNotIn("per_tag", out)
+        self.assertEqual(rows[UA]["status"], "accept")
+        self.assertEqual(rows[UB]["status"], "review")
+        self.assertEqual(rows[UD]["status"], "review")
+        self.assertNotIn(UC, rows)
+        self.assertNotIn("tag_rank", rows[UA])
+
+    def test_per_tag_mode_uses_each_tags_own_thresholds(self):
+        out, rows = self.rows(thresholds="per_tag")
+        self.assertEqual(out["thresholds"], "per_tag")
+        self.assertEqual(out["per_tag"]["min_members"], tag_suggest.PER_TAG_MIN_MEMBERS)
+        # 0.924 is below the global accept but above the bracket's own 0.7071.
+        self.assertEqual(rows[UB]["status"], "accept")
+        self.assertEqual(rows[UB]["thresholds_from"], "bracket")
+        self.assertAlmostEqual(rows[UB]["accept_threshold"], COS45, places=3)
+        self.assertEqual(rows[UB]["tag_rank"], 1.0)
+        # 0.60 is below the bracket's review: not listed, counted as below.
+        self.assertNotIn(UC, rows)
+        self.assertEqual(out["summary"]["below_review"], 1)
+        # "pin" has two members: the global pair, and no rank.
+        self.assertEqual(rows[UD]["status"], "review")
+        self.assertEqual(rows[UD]["thresholds_from"], "global")
+        self.assertIsNone(rows[UD]["tag_rank"])
+        self.assertEqual(rows[UD]["accept_threshold"], out["accept"])
+
+    def test_by_tag_carries_the_tags_thresholds(self):
+        out, _rows = self.rows(thresholds="per_tag")
+        by = {r["tag"]: r for r in out["summary"]["by_tag"]}
+        self.assertEqual((by["bracket"]["accept"], by["bracket"]["review"]), (2, 0))
+        self.assertEqual(by["bracket"]["members"], 6)
+        self.assertAlmostEqual(by["bracket"]["review_threshold"], COS45, places=3)
+        self.assertNotIn("members", by["pin"])
+
+    def test_unknown_mode_is_rejected(self):
+        with self.assertRaises(ValueError):
+            tag_suggest.compute_tag_suggestions(self.NAME, thresholds="nope")
+
+    def test_a_new_member_is_used_at_once(self):
+        _out, rows = self.rows(thresholds="per_tag")
+        self.assertAlmostEqual(rows[UB]["similarity"], 0.9239, places=3)
+        # A new bracket right next to UB: the cache is rebuilt for the new
+        # tags.json, UB's source and the tag's member count follow.
+        new = "7" * 64
+        self.vectors[new] = _in_plane(20)
+        self.registered = set(self.vectors)
+        self.vector_key = ("fake", 2)
+        mapping = {b: ["bracket"] for b in B + [new]}
+        mapping.update({P1: ["pin"], P2: ["pin"]})
+        self.write_tags(mapping)
+        out, rows = self.rows(thresholds="per_tag")
+        self.assertEqual(rows[UB]["source_file_id"], new)
+        self.assertGreater(rows[UB]["similarity"], 0.99)
+        by = {r["tag"]: r for r in out["summary"]["by_tag"]}
+        self.assertEqual(by["bracket"]["members"], 7)
+
+
+class TestPerTagEndpoint(TestPerTagSuggestions):
+    def setUp(self):
+        super().setUp()
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from routers.similarity import router
+
+        app = FastAPI()
+        app.include_router(router)
+        self.client = TestClient(app)
+
+    def test_query_parameter(self):
+        url = f"/similarity/index/{self.NAME}/tag-suggestions"
+        body = self.client.get(url + "?thresholds=per_tag").json()
+        self.assertEqual(body["thresholds"], "per_tag")
+        rows = {s["file_id"]: s for s in body["suggestions"]}
+        self.assertEqual(rows[UB]["thresholds_from"], "bracket")
+        self.assertEqual(self.client.get(url).json()["thresholds"], "global")
+        self.assertEqual(self.client.get(url + "?thresholds=nope").status_code, 422)
+
+
 if __name__ == "__main__":
     unittest.main()

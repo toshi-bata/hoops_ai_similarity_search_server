@@ -17,6 +17,21 @@ see score_profile.py for the measurements behind them. At or above *accept* a
 suggestion has status ``"accept"``; from *review* up to *accept*, ``"review"``;
 below *review* it is not returned.
 
+Per-tag thresholds (``thresholds="per_tag"``). One pair of thresholds does not
+fit every tag: members of a simple tag (bolts, pins) are near-identical, so
+their nearest member is close to 1.0, while members of a complex tag (brackets,
+gears) can sit 0.6-0.85 from their nearest member. In this mode each tag's
+thresholds are read off its own members: for every member, the cosine to the
+nearest OTHER member of the same tag and kind. That is the same quantity a
+suggestion's similarity is (an untagged file to its nearest tagged file), so
+the two compare directly. *accept* is the tag's 10th percentile of that value
+and *review* its minimum (never below ``PER_TAG_REVIEW_FLOOR``). A tag with
+fewer than ``PER_TAG_MIN_MEMBERS`` members of the kind keeps the global pair.
+Each suggestion also reports ``tag_rank``: the fraction of the tag's members
+whose nearest member is less similar than this suggestion is to its source.
+Cluster cohesion is not used: it measures distance to a centroid, which is
+lower by construction and blurs a tag made of several distinct families.
+
 Nothing here writes. Adopting suggestions goes through
 ``tags.apply_suggested_tags``, the same write path as every other tag edit.
 
@@ -44,6 +59,17 @@ KINDS = ("part", "assembly")
 # Rows of untagged files multiplied against the tagged matrix at a time. At
 # 2,048 dimensions and 5,000 tagged files a block is 20 MB of similarities.
 _BLOCK_ROWS = 1024
+
+# Per-tag thresholds (see the module docstring). A tag needs this many members
+# of a kind before its own distribution is trusted; fewer, and the global
+# thresholds apply. The floor keeps a tag with one stray member from listing
+# everything.
+PER_TAG_MIN_MEMBERS = 5
+PER_TAG_ACCEPT_QUANTILE = 0.10
+PER_TAG_REVIEW_FLOOR = 0.30
+THRESHOLD_MODES = ("global", "per_tag")
+# Float noise: identical shapes come out at 0.99999994 against a 1.0 quantile.
+_EPS = 1e-6
 
 _CACHE_MAX = 4
 _cache: "OrderedDict[tuple, dict[str, Any]]" = OrderedDict()
@@ -103,6 +129,75 @@ def best_matches(
     return {"matches": matches, "no_source": no_source, "tagged": tagged_by_kind}
 
 
+def tag_stats(
+    file_ids: list[str], agg, filemeta: dict, tags_map: dict[str, list[str]]
+) -> dict[tuple[str, str], list[float]]:
+    """Each tag's nearest-member similarities, per kind.
+
+    Returns ``{(kind, tag): sorted [cosine of each member to its nearest other
+    member]}`` for every tag with at least two members of that kind. A file
+    with several tags is a member of each.
+    """
+    import numpy as np
+
+    agg = np.asarray(agg, dtype=np.float32)
+    members: dict[tuple[str, str], list[int]] = {}
+    for i, f in enumerate(file_ids):
+        for t in tags_map.get(f) or []:
+            members.setdefault((_kind_of(filemeta, f), t), []).append(i)
+    out: dict[tuple[str, str], list[float]] = {}
+    for key, rows in members.items():
+        if len(rows) < 2:
+            continue
+        g = agg[rows]
+        nearest = np.full(len(rows), -1.0, dtype=np.float32)
+        for start in range(0, len(rows), _BLOCK_ROWS):
+            sims = g[start:start + _BLOCK_ROWS] @ g.T
+            for r in range(sims.shape[0]):
+                sims[r, start + r] = -1.0
+            nearest[start:start + sims.shape[0]] = sims.max(axis=1)
+        out[key] = sorted(float(x) for x in nearest)
+    return out
+
+
+def _quantile(sorted_values: list[float], q: float) -> float:
+    """Linear-interpolated quantile of an ascending list (numpy's default)."""
+    n = len(sorted_values)
+    pos = (n - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (pos - lo)
+
+
+def per_tag_thresholds(
+    stats: dict[tuple[str, str], list[float]], accept: float, review: float
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """``{(kind, tag): {accept, review, members, median, nearest}}`` for tags
+    with enough members; the rest use the global *accept* / *review*."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, values in stats.items():
+        n = len(values)
+        if n < PER_TAG_MIN_MEMBERS:
+            continue
+        tag_accept = _quantile(values, PER_TAG_ACCEPT_QUANTILE)
+        tag_review = min(max(values[0], PER_TAG_REVIEW_FLOOR), tag_accept)
+        out[key] = {
+            "accept": round(tag_accept, 4),
+            "review": round(tag_review, 4),
+            "members": n,
+            "median": round(_quantile(values, 0.5), 4),
+            "nearest": values,
+        }
+    return out
+
+
+def _tag_rank(values: list[float], sim: float) -> float:
+    """Fraction of members whose nearest member is less similar than *sim*."""
+    import bisect
+
+    return round(bisect.bisect_left(values, sim + _EPS) / len(values), 4)
+
+
 def _cached_matches(name: str) -> tuple[dict[str, Any], dict[str, list[str]], dict]:
     """``(matches entry, tags_map, filemeta)`` for the index as it is now."""
     vectors = shape_map.shape_map_file_vectors(name)
@@ -124,6 +219,9 @@ def _cached_matches(name: str) -> tuple[dict[str, Any], dict[str, list[str]], di
             entry = _cache.get(key)
         if entry is None:
             entry = best_matches(
+                vectors["file_ids"], vectors["agg"], vectors["filemeta"], tags_map
+            )
+            entry["tag_stats"] = tag_stats(
                 vectors["file_ids"], vectors["agg"], vectors["filemeta"], tags_map
             )
             logger.info(
@@ -163,20 +261,44 @@ def _display_name(file_id: str, paths: dict, filemeta: dict) -> Optional[str]:
     return (filemeta.get(file_id) or {}).get("filename")
 
 
-def _tag_counts(listed: list[tuple[str, str, str, float]], tags_map: dict, accept: float) -> list[dict[str, Any]]:
+def _tag_counts(listed: list[dict[str, Any]], tags_map: dict, per_tag: Optional[dict] = None) -> list[dict[str, Any]]:
     """Accept/review counts per tag the listed suggestions would assign.
 
-    A suggestion with several tags counts once under each. Most suggestions
-    first, then by tag name, so it can be offered as a filter as it stands.
+    A suggestion with several tags counts once under each, with its own
+    status. Most suggestions first, then by tag name, so it can be offered as a
+    filter as it stands. With *per_tag* (``{tag: thresholds}``), a tag's row
+    also carries the thresholds it was judged by.
     """
     counts: dict[str, list[int]] = {}
-    for _fid, _kind, source, sim in listed:
-        for tag in tags_map.get(source, []):
+    for row in listed:
+        for tag in tags_map.get(row["source"], []):
             pair = counts.setdefault(tag, [0, 0])
-            pair[0 if sim >= accept else 1] += 1
-    rows = [{"tag": t, "accept": a, "review": r} for t, (a, r) in counts.items()]
+            pair[0 if row["status"] == "accept" else 1] += 1
+    rows = []
+    for t, (a, r) in counts.items():
+        item: dict[str, Any] = {"tag": t, "accept": a, "review": r}
+        th = (per_tag or {}).get(t)
+        if th is not None:
+            item.update({
+                "members": th["members"],
+                "accept_threshold": th["accept"],
+                "review_threshold": th["review"],
+                "median": th["median"],
+            })
+        rows.append(item)
     rows.sort(key=lambda row: (-(row["accept"] + row["review"]), row["tag"]))
     return rows
+
+
+def _reference(source_tags: list[str], kind: str, table: dict) -> Optional[tuple[str, dict]]:
+    """The tag whose thresholds judge a suggestion: of the source's tags with
+    their own thresholds, the one with the most members (ties: first listed)."""
+    best = None
+    for t in source_tags:
+        th = table.get((kind, t))
+        if th is not None and (best is None or th["members"] > best[1]["members"]):
+            best = (t, th)
+    return best
 
 
 def compute_tag_suggestions(
@@ -186,6 +308,7 @@ def compute_tag_suggestions(
     kind: str = "any",
     limit: Optional[int] = None,
     tag: Optional[str] = None,
+    thresholds: str = "global",
 ) -> dict[str, Any]:
     """Suggestions for the untagged files of an index, highest similarity first.
 
@@ -198,59 +321,98 @@ def compute_tag_suggestions(
     count that tag's suggestions; ``by_tag`` always counts every tag, so a
     client can offer the other tags while one is selected.
 
+    *thresholds* is ``"global"`` (one accept/review pair for every tag, the
+    behaviour before per-tag thresholds existed) or ``"per_tag"`` (each tag's
+    own pair, from its members; *accept* / *review* then apply only to tags
+    with too few members). Each suggestion reports the pair it was judged by.
+
     Raises ``KeyError`` when the index does not exist, ``ValueError`` for
-    thresholds in the wrong order, and ``tags.TagsFileError`` when tags.json
-    cannot be read.
+    thresholds in the wrong order or an unknown mode, and
+    ``tags.TagsFileError`` when tags.json cannot be read.
     """
+    if thresholds not in THRESHOLD_MODES:
+        raise ValueError(f"thresholds must be one of {', '.join(THRESHOLD_MODES)}.")
     accept, review = resolve_thresholds(accept, review)
     kind = kind if kind in KINDS else "any"
     tag = tag or None
     entry, tags_map, filemeta = _cached_matches(name)
+    table = (
+        per_tag_thresholds(entry.get("tag_stats") or {}, accept, review)
+        if thresholds == "per_tag" else {}
+    )
 
-    listed: list[tuple[str, str, str, float]] = []
+    # The tolerance only in per-tag mode, so "global" decides exactly as before.
+    eps = _EPS if thresholds == "per_tag" else 0.0
+    listed: list[dict[str, Any]] = []
     below = 0
-    for match in entry["matches"]:
-        if kind != "any" and match[1] != kind:
+    for fid, file_kind, source, sim in entry["matches"]:
+        if kind != "any" and file_kind != kind:
             continue
-        if match[3] >= review:
-            listed.append(match)
+        ref = _reference(tags_map.get(source, []), file_kind, table)
+        if ref is None:
+            row_accept, row_review, rank, origin = accept, review, None, "global"
         else:
+            th = ref[1]
+            row_accept, row_review = th["accept"], th["review"]
+            rank, origin = _tag_rank(th["nearest"], sim), ref[0]
+        if sim + eps < row_review:
             below += 1
+            continue
+        listed.append({
+            "fid": fid, "kind": file_kind, "source": source, "sim": sim,
+            "status": "accept" if sim + eps >= row_accept else "review",
+            "accept": row_accept, "review": row_review,
+            "rank": rank, "origin": origin,
+        })
     no_source = sum(1 for _f, k in entry["no_source"] if kind in ("any", k))
-    listed.sort(key=lambda m: (-m[3], m[0]))
-    by_tag = _tag_counts(listed, tags_map, accept)
+    listed.sort(key=lambda m: (-m["sim"], m["fid"]))
+    # by_tag's thresholds: the tag's own pair for the kind listed (parts first
+    # when kind is "any", since tags with their own pair are nearly all parts).
+    by_tag_th: dict[str, dict] = {}
+    for (k, t), th in table.items():
+        if kind in ("any", k) and (t not in by_tag_th or k == "part"):
+            by_tag_th[t] = th
+    by_tag = _tag_counts(listed, tags_map, by_tag_th)
     n_untagged = below + len(listed) + no_source
     if tag is not None:
-        listed = [m for m in listed if tag in tags_map.get(m[2], [])]
-    n_accept = sum(1 for m in listed if m[3] >= accept)
+        listed = [m for m in listed if tag in tags_map.get(m["source"], [])]
+    n_accept = sum(1 for m in listed if m["status"] == "accept")
     total = len(listed)
     if limit is not None and limit >= 0:
         listed = listed[:limit]
 
     paths = upload_paths.paths_for(
-        [m[0] for m in listed] + [m[2] for m in listed]
+        [m["fid"] for m in listed] + [m["source"] for m in listed]
     )
-    suggestions = [
-        {
-            "file_id": fid,
-            "name": _display_name(fid, paths, filemeta),
-            "kind": file_kind,
-            "tags": list(tags_map.get(source, [])),
-            "source_file_id": source,
-            "source_name": _display_name(source, paths, filemeta),
-            "similarity": round(sim, 6),
-            "status": "accept" if sim >= accept else "review",
+    suggestions = []
+    for m in listed:
+        row = {
+            "file_id": m["fid"],
+            "name": _display_name(m["fid"], paths, filemeta),
+            "kind": m["kind"],
+            "tags": list(tags_map.get(m["source"], [])),
+            "source_file_id": m["source"],
+            "source_name": _display_name(m["source"], paths, filemeta),
+            "similarity": round(m["sim"], 6),
+            "status": m["status"],
         }
-        for fid, file_kind, source, sim in listed
-    ]
+        if thresholds == "per_tag":
+            row.update({
+                "accept_threshold": m["accept"],
+                "review_threshold": m["review"],
+                "thresholds_from": m["origin"],
+                "tag_rank": m["rank"],
+            })
+        suggestions.append(row)
     profile = score_profile.current_profile()
-    return {
+    result = {
         "index": name,
         "profile": profile["name"],
         "accept": accept,
         "review": review,
         "kind": kind,
         "tag": tag,
+        "thresholds": thresholds,
         "summary": {
             "untagged": n_untagged,
             "tagged": sum(n for k, n in entry["tagged"].items() if kind in ("any", k)),
@@ -264,3 +426,10 @@ def compute_tag_suggestions(
         },
         "suggestions": suggestions,
     }
+    if thresholds == "per_tag":
+        result["per_tag"] = {
+            "min_members": PER_TAG_MIN_MEMBERS,
+            "accept_quantile": PER_TAG_ACCEPT_QUANTILE,
+            "review_floor": PER_TAG_REVIEW_FLOOR,
+        }
+    return result
