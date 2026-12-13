@@ -2914,6 +2914,20 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Per-tag mode: how the similarity compares with the tag's own members. */
+.suggest-rank {
+  font-size: 10px;
+  color: var(--muted, #6e7781);
+  white-space: nowrap;
+}
+
+.suggest-per-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
 .suggest-status {
   padding: 1px 6px;
   border-radius: 8px;

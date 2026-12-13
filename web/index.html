@@ -542,6 +542,12 @@
             <input id="suggest-accept" type="number" min="0" max="1" step="0.01" />
             <label for="suggest-review" title="Similarity below which nothing is listed">Review &ge;</label>
             <input id="suggest-review" type="number" min="0" max="1" step="0.01" />
+            <!-- Per-tag thresholds: each tag's own Accept / Review, read from
+                 how close its members are to their nearest member. The two
+                 fields above then apply only to tags with too few members. -->
+            <label class="suggest-per-tag" title="Judge each suggestion by its tag's own thresholds (from its members' similarity to their nearest member). Accept / Review above then apply only to tags with fewer than 5 members.">
+              <input id="suggest-per-tag" type="checkbox" checked /> Per-tag thresholds
+            </label>
             <!-- Filled from summary.by_tag after Reload: "tag (accept / review)",
                  most first. Narrowing to one tag is a client-side filter of the
                  list already loaded; Adopt then sends only the rows shown. -->

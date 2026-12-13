@@ -29,6 +29,9 @@ import {
   groupCheckState,
   pathLabelParts,
   formatThreshold,
+  rankLabel,
+  rankTitle,
+  perTagHead,
   tagCounts,
   tagOptionLabel,
   filterByTag,
@@ -62,6 +65,11 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
   const acceptInput = $('suggest-accept');
   const reviewInput = $('suggest-review');
   const tagSelect = $('suggest-tag');
+  const perTagBox = $('suggest-per-tag');
+
+  function thresholdsMode() {
+    return perTagBox && perTagBox.checked ? 'per_tag' : undefined;
+  }
 
   function setNote(text) {
     const el = $('suggest-note');
@@ -79,7 +87,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
     const n = visibleAdoptItems(suggestions, checked, selectedTag).length;
     button.textContent = `Adopt checked (${n})`;
     button.disabled = busy || n === 0;
-    for (const id of ['suggest-reload', 'suggest-accept', 'suggest-review', 'suggest-tag']) {
+    for (const id of ['suggest-reload', 'suggest-accept', 'suggest-review', 'suggest-tag', 'suggest-per-tag']) {
       const el = $(id);
       if (el) el.disabled = busy;
     }
@@ -179,6 +187,11 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
     status.className = 'suggest-status';
     status.textContent = s.status;
     line.append(sim, status);
+    const rank = document.createElement('div');
+    rank.className = 'suggest-rank';
+    rank.textContent = rankLabel(s);
+    rank.title = rankTitle(s);
+    rank.hidden = !rank.textContent;
     const acceptButton = document.createElement('button');
     acceptButton.type = 'button';
     acceptButton.className = 'suggest-accept-one';
@@ -200,7 +213,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
         Number(s.similarity),
       );
     });
-    score.append(line, acceptButton, compareButton);
+    score.append(line, rank, acceptButton, compareButton);
     const tagsText = (Array.isArray(s.tags) ? s.tags : []).join(', ');
     const source = figure(
       s.source_name, s.source_file_id, 'Tagged source',
@@ -277,10 +290,19 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
     const s = payload.summary || {};
     let accept = s.accept || 0;
     let review = s.review || 0;
+    let acceptAt = payload.accept;
+    let reviewAt = payload.review;
+    let head = '';
+    const perTag = payload.thresholds === 'per_tag';
     if (selectedTag) {
       const row = byTag.find((r) => r.tag === selectedTag);
       accept = row ? row.accept : 0;
       review = row ? row.review : 0;
+      if (perTag && row && row.members != null) {
+        head = perTagHead(row);
+        acceptAt = row.accept_threshold;
+        reviewAt = row.review_threshold;
+      }
     }
     let tail = '';
     if (selectedTag ? loadedTag === selectedTag && tagTruncated : fullTruncated) {
@@ -289,8 +311,13 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
     }
     return (
       (selectedTag ? `Tag "${selectedTag}": ` : '') +
-      `${accept} accept (\u2265 ${formatThreshold(payload.accept)}), ` +
-      `${review} review (\u2265 ${formatThreshold(payload.review)}) ` +
+      head +
+      (perTag && !head
+        ? `${accept} accept, ${review} review (per-tag thresholds; ` +
+          `\u2265 ${formatThreshold(payload.accept)} / ${formatThreshold(payload.review)} ` +
+          'for tags with too few members) '
+        : `${accept} accept (\u2265 ${formatThreshold(acceptAt)}), ` +
+          `${review} review (\u2265 ${formatThreshold(reviewAt)}) `) +
       `of ${s.untagged || 0} untagged file(s); ${s.below_review || 0} below review` +
       (s.no_source ? `, ${s.no_source} with no tagged file of their kind` : '') +
       `. Profile: ${payload.profile}.` +
@@ -316,7 +343,8 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
     try {
       // Kind stays 'any' (the server default): tagged assemblies are rare, so
       // the filter that helps is the tag one.
-      const payload = await withLoading(() => api.getTagSuggestions(name, { accept, review }));
+      const thresholds = thresholdsMode();
+      const payload = await withLoading(() => api.getTagSuggestions(name, { accept, review, thresholds }));
       if (getIndexName() !== name) return;
       lastPayload = payload;
       const summary = payload.summary || {};
@@ -331,7 +359,7 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
         // The full list was cut short: fetch the selected tag's rows alone,
         // at the thresholds the server just resolved.
         const one = await withLoading(() => api.getTagSuggestions(name, {
-          accept: payload.accept, review: payload.review, tag: selectedTag,
+          accept: payload.accept, review: payload.review, tag: selectedTag, thresholds,
         }));
         if (getIndexName() !== name) return;
         suggestions = Array.isArray(one.suggestions) ? one.suggestions : [];
@@ -482,6 +510,13 @@ export function createTagSuggestions({ getIndexName, onOpenPart, onAdopted, onCo
 
   for (const input of [acceptInput, reviewInput]) {
     if (input) input.addEventListener('input', () => { thresholdsTouched = true; });
+  }
+  // Switching the mode recomputes at once when a list is loaded: the statuses
+  // and the counts both change with it.
+  if (perTagBox) {
+    perTagBox.addEventListener('change', () => {
+      if (loadedFor) load().catch(() => {});
+    });
   }
   const reload = $('suggest-reload');
   if (reload) reload.addEventListener('click', () => { load().catch(() => {}); });

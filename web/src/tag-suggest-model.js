@@ -16,6 +16,40 @@ export function pathLabelParts(path) {
   return { dir: segments.length > 2 ? `\u2026/${parent}` : parent, file };
 }
 
+// thresholds=per_tag: how a row compares with its tag's own members, for the
+// line under the similarity. '' when the row carries no per-tag data (global
+// mode, or an older server). A row judged by the global pair (its tag has too
+// few members) says so.
+//   "closer than 28% of members"  /  "global thresholds"
+export function rankLabel(suggestion) {
+  if (!suggestion || !suggestion.thresholds_from) return '';
+  if (suggestion.thresholds_from === 'global' || suggestion.tag_rank == null) return 'global thresholds';
+  const pct = Math.round(Number(suggestion.tag_rank) * 100);
+  return `closer than ${pct}% of members`;
+}
+
+// The tooltip of that line: the pair the row was judged by and where it came
+// from.
+export function rankTitle(suggestion) {
+  if (!suggestion || !suggestion.thresholds_from) return '';
+  const pair = `accept \u2265 ${formatThreshold(suggestion.accept_threshold)}, review \u2265 ${formatThreshold(suggestion.review_threshold)}`;
+  if (suggestion.thresholds_from === 'global') {
+    return `Judged by the global thresholds (${pair}): its tag has too few members for its own.`;
+  }
+  return (
+    `Judged by "${suggestion.thresholds_from}"'s own thresholds (${pair}). ` +
+    "The percentage compares this similarity with each member's similarity to its nearest member."
+  );
+}
+
+// The note's head for one tag in per-tag mode, from its summary.by_tag row:
+// 'Tag "x": per-tag thresholds from 137 members (median 0.85): '. '' when the
+// row has no thresholds of its own.
+export function perTagHead(row) {
+  if (!row || row.members == null) return '';
+  return `per-tag thresholds from ${row.members} members (median ${formatThreshold(row.median)}): `;
+}
+
 // A threshold as given: 0.999 stays '0.999' and 0.85 '0.85', with no rounding
 // and no padding zeros (unlike toFixed).
 export function formatThreshold(value) {

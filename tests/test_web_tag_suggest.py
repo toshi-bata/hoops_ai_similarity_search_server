@@ -52,6 +52,41 @@ class WebTagSuggestModelTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_rank_label_per_tag_global_and_absent(self):
+        out = self.run_js(
+            "return ["
+            "m.rankLabel({thresholds_from: 'bracket', tag_rank: 0.2843}),"
+            "m.rankLabel({thresholds_from: 'global', tag_rank: null}),"
+            "m.rankLabel(rows[0]),"
+            "m.rankLabel(null)];"
+        )
+        self.assertEqual(out, ["closer than 28% of members", "global thresholds", "", ""])
+
+    def test_rank_title_names_the_pair(self):
+        out = self.run_js(
+            "return ["
+            "m.rankTitle({thresholds_from: 'bracket', tag_rank: 0.5,"
+            " accept_threshold: 0.7317, review_threshold: 0.5924}),"
+            "m.rankTitle({thresholds_from: 'global', tag_rank: null,"
+            " accept_threshold: 0.85, review_threshold: 0.8}),"
+            "m.rankTitle(rows[0])];"
+        )
+        self.assertIn('"bracket"', out[0])
+        self.assertIn("0.7317", out[0])
+        self.assertIn("0.5924", out[0])
+        self.assertIn("global thresholds", out[1])
+        self.assertIn("0.85", out[1])
+        self.assertEqual(out[2], "")
+
+    def test_per_tag_head(self):
+        out = self.run_js(
+            "return ["
+            "m.perTagHead({tag: 'x', accept: 1, review: 2, members: 137, median: 0.8454}),"
+            "m.perTagHead({tag: 'x', accept: 1, review: 2}),"
+            "m.perTagHead(null)];"
+        )
+        self.assertEqual(out, ["per-tag thresholds from 137 members (median 0.8454): ", "", ""])
+
     def test_groups_by_exact_tag_set_largest_first(self):
         out = self.run_js(
             "return m.groupSuggestions(rows).map((g) => "

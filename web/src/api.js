@@ -807,9 +807,11 @@ export function deleteTag(name, tag, { confirm = false, ifMatch, clientId } = {}
 // offered the tags of its most similar tagged file. accept / review left
 // undefined fall back to the server's score profile. tag keeps only the rows
 // that would assign it; summary.by_tag counts every tag either way.
-export function getTagSuggestions(name, { accept, review, kind, limit, tag } = {}) {
+// thresholds: 'global' (the server default) or 'per_tag', where each row also
+// carries accept_threshold / review_threshold / thresholds_from / tag_rank.
+export function getTagSuggestions(name, { accept, review, kind, limit, tag, thresholds } = {}) {
   return request(`/similarity/index/${encodeURIComponent(name)}/tag-suggestions`, {
-    query: { accept, review, kind, limit, tag },
+    query: { accept, review, kind, limit, tag, thresholds },
   });
 }
 
