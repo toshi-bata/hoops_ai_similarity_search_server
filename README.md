@@ -803,6 +803,23 @@ right at 0.94 or above (73% of the files), and about 98% between 0.92 and 0.94.
 Below review nothing is listed. Either threshold can be changed on screen or
 per request.
 
+**Per-tag thresholds** (the checkbox next to Review, on by default). One pair
+of thresholds does not suit every tag. Members of a simple tag (bolts, pins)
+are near-identical, so each member's nearest other member is at about 1.0;
+members of a complex tag (brackets, gears) can be 0.6-0.85 from their nearest
+member. With the box ticked, each tag is judged by its own pair, read from its
+members: for every member, the cosine to its nearest other member of the same
+tag and kind. Accept is the 10th percentile of those values and Review their
+minimum (never below 0.30). Tags with fewer than 5 members of the kind keep the
+Accept / Review fields. Each row then also says how it compares with the tag's
+members ("closer than 28% of members": its similarity is higher than 28% of the
+members' similarity to their nearest member; hover for the pair it was judged
+by), and with a tag selected the note shows that tag's pair, member count and
+median. The member-to-nearest-member similarity is used rather than cluster
+cohesion because it is the same quantity as a suggestion's similarity (one file
+to its nearest tagged file); cohesion is measured against a centroid, is lower
+by construction, and drops for a tag made of several distinct families.
+
 Suggestions are grouped by the tag set they would assign. Each row shows the
 untagged file's thumbnail, the source's thumbnail, the similarity and the
 status. Under each thumbnail are two caption lines: the path (file name and
@@ -1284,9 +1301,15 @@ DELETE /similarity/tag-vocabulary/{tag}                    # drop a name (parts 
 
 `tag-suggestions` takes `accept` / `review` (default: the score profile's
 values), `kind` (`any`, `part` or `assembly`; default `any`), `tag` (only
-the rows that would assign this tag; exact match) and `limit` (default 5000).
-It returns a summary and the rows at or above `review`, highest similarity
-first. `summary.by_tag` lists `{tag, accept, review}` for every tag whatever
+the rows that would assign this tag; exact match), `limit` (default 5000) and
+`thresholds` (`global`, the default, or `per_tag`; see
+[Tag suggestions](#tag-suggestions)). It returns a summary and the rows at or
+above `review`, highest similarity first. With `thresholds=per_tag`, each row
+also carries `accept_threshold`, `review_threshold`, `thresholds_from` (the tag
+whose pair applied, or `global`) and `tag_rank` (0-1), each `summary.by_tag`
+row of a tag with its own pair carries `members`, `accept_threshold`,
+`review_threshold` and `median`, and `per_tag` gives the rule
+(`min_members`, `accept_quantile`, `review_floor`). `summary.by_tag` lists `{tag, accept, review}` for every tag whatever
 `tag` is, while the summary's `accept`, `review`, `returned` and `truncated`
 follow the filter; see [Tag suggestions](#tag-suggestions). `adopt`
 takes `{"items": [{"file_id", "tags", "source_file_id", "similarity"}]}`,
