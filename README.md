@@ -544,7 +544,9 @@ workflow below).
 
 The search box under the Gallery's tag filter narrows the gallery to parts whose
 file name contains, or whose file id starts with, any of the words typed or
-pasted (comma / space / newline separated); a word with `/`, such as
+pasted (comma / space / newline separated). Byte-identical files are one part,
+so the other names its content was uploaded under also match, and the part's
+properties list them as "Also uploaded as". A word with `/`, such as
 `bearing/1021.stp`, matches the path recorded at upload instead
 (`GET /similarity/index/{name}/parts?include_paths=true`). It combines with the
 tag filter, lists the words that matched nothing next to the count, and, like
