@@ -552,6 +552,13 @@ properties list them as "Also uploaded as". A word with `/`, such as
 tag filter, lists the words that matched nothing next to the count, and, like
 the filter, never affects search, the map, Catalogue or Suggestions.
 
+As in the map's Find part box, typing alone does not search: Enter, Tab or
+clicking away does, and Esc or the clear button resets it at once. The search
+needs the whole tag-filtered part list, which starts loading as soon as the box
+gets focus ("Loading parts for search…" shows under the filter until it
+arrives). It is fetched once and reused by every following search until the
+index, the tag filter or the parts' tags change.
+
 ### Version pinning (keep three components in lock-step)
 
 Three separate HOOPS components must stay on the **same version** because they
