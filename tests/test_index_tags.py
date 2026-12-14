@@ -761,6 +761,28 @@ class TestListPartsTagFilter(_TagsBase):
         out = core.list_index_parts(self.NAME, tagged=False)
         self.assertEqual([it["id"] for it in out["items"]], [ID_C])
 
+    def test_endpoint_adds_upload_paths_only_when_asked(self):
+        from unittest.mock import patch
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from routers.similarity import router
+        import upload_paths
+
+        app = FastAPI()
+        app.include_router(router)
+        client = TestClient(app)
+        store = pathlib.Path(self._tmp.name) / "upload_paths.json"
+        with patch.object(upload_paths, "_store_path", lambda: store):
+            upload_paths.record([(ID_A, "bearing/a.stp"), (ID_A, "spare/a.stp")])
+            url = f"/similarity/index/{self.NAME}/parts"
+            plain = client.get(url).json()["items"]
+            self.assertTrue(all(it["paths"] is None for it in plain))
+            items = client.get(url + "?include_paths=true&kind=part").json()["items"]
+        self.assertEqual(
+            {it["id"]: it["paths"] for it in items},
+            {ID_A: ["bearing/a.stp", "spare/a.stp"], ID_B: []},
+        )
+
 
 class TestTagEndpoints(_TagsBase):
     """Router behaviour: status codes, ETag headers and the confirm gate."""

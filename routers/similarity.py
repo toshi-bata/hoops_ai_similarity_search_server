@@ -704,6 +704,13 @@ class IndexPartItem(BaseModel):
     scs_url: Optional[str] = None
     registered_at: Optional[str] = None
     tags: list[str] = []
+    paths: Optional[list[str]] = Field(
+        None,
+        description=(
+            "Relative paths the uploading client recorded for this file "
+            "(display only). Present only with include_paths=true."
+        ),
+    )
 
 
 class TagCount(BaseModel):
@@ -2204,12 +2211,21 @@ def list_index_parts(
     tagged: Optional[bool] = Query(
         None, description="true = only tagged parts, false = only untagged. Omit for both."
     ),
+    include_paths: bool = Query(
+        False,
+        description=(
+            "Add each item's recorded upload paths (`paths`, e.g. "
+            "'bearing/1021.stp'); an empty list when none were recorded."
+        ),
+    ),
 ):
     """Return a paginated, file-level listing of a named index.
 
     ``thumbnail_url`` / ``scs_url`` are absolute URLs to the per-part asset
     endpoints, or ``null`` when the asset does not exist on disk. Tag filters
     are applied before pagination, so ``total`` reflects the filter.
+    ``paths`` stays ``null`` unless *include_paths* is set, so existing
+    callers see the listing they always did.
     """
     try:
         _validate_name_or_raise(name)
@@ -2240,6 +2256,12 @@ def list_index_parts(
         raise HTTPException(status_code=500, detail=f"Failed to list parts: {exc}") from exc
 
     base = str(request.base_url).rstrip("/")
+    # Only the page's ids: the store is read once per request, not per item.
+    paths_by_id = (
+        core.upload_paths_for([it["id"] for it in result["items"]])
+        if include_paths
+        else None
+    )
     items = []
     for it in result["items"]:
         pid = it["id"]
@@ -2263,6 +2285,7 @@ def list_index_parts(
                 scs_url=scs_url,
                 registered_at=it.get("registered_at"),
                 tags=it.get("tags") or [],
+                paths=list(paths_by_id.get(pid, [])) if paths_by_id is not None else None,
             )
         )
     return IndexPartsResponse(
