@@ -540,6 +540,16 @@ After a create or delete the picker re-lists the indexes and selects a usable
 one. To add parts to an index, use **Register…** (see the bulk-registration
 workflow below).
 
+### Finding parts in the Gallery
+
+The search box under the Gallery's tag filter narrows the gallery to parts whose
+file name contains, or whose file id starts with, any of the words typed or
+pasted (comma / space / newline separated); a word with `/`, such as
+`bearing/1021.stp`, matches the path recorded at upload instead
+(`GET /similarity/index/{name}/parts?include_paths=true`). It combines with the
+tag filter, lists the words that matched nothing next to the count, and, like
+the filter, never affects search, the map, Catalogue or Suggestions.
+
 ### Version pinning (keep three components in lock-step)
 
 Three separate HOOPS components must stay on the **same version** because they
