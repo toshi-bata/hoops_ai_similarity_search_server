@@ -87,6 +87,70 @@ export function otherUploadNames(part) {
   return aliases.filter((a) => a !== part.filename).join(', ');
 }
 
+// When the search box runs the search, like the map's Find part box: Enter,
+// Tab or leaving the box (blur / change, and the search input's own 'search'
+// event) apply the words; Esc clears them; typing does nothing, so a half-typed
+// "9" never starts fetching the whole index. *event* is { type, key }.
+// Returns 'apply', 'clear' or null.
+export function searchActionFor(event) {
+  const type = event && event.type;
+  if (type === 'keydown') {
+    if (event.key === 'Enter' || event.key === 'Tab') return 'apply';
+    if (event.key === 'Escape') return 'clear';
+    return null;
+  }
+  if (type === 'blur' || type === 'change' || type === 'search') return 'apply';
+  return null;
+}
+
+// The whole-index part list the search narrows, fetched once per key (index
+// name + tag filter) however many searches ask for it while it loads:
+//   load(key, fetcher) -> the one Promise for *key*; a second call while it is
+//     in flight, or after it resolved, gets the same Promise and fetches nothing.
+//   The result is kept even when the search that started it is no longer the
+//   latest -- the newest search is waiting on the same list. A failed fetch is
+//   dropped, so the next search tries again. invalidate() forgets everything,
+//   including a fetch still in flight (its result is then not kept).
+//   peek(key) -> the loaded list, or undefined while missing or loading.
+// Only the last key is kept once loaded: each list can hold the whole index.
+export function createSharedListLoader() {
+  const entries = new Map();
+  return {
+    load(key, fetcher) {
+      const hit = entries.get(key);
+      if (hit) return hit.promise;
+      const entry = { done: false, value: undefined, promise: null };
+      entry.promise = Promise.resolve()
+        .then(fetcher)
+        .then(
+          (value) => {
+            if (entries.get(key) === entry) {
+              entry.done = true;
+              entry.value = value;
+              for (const [k, other] of entries) {
+                if (k !== key && other.done) entries.delete(k);
+              }
+            }
+            return value;
+          },
+          (err) => {
+            if (entries.get(key) === entry) entries.delete(key);
+            throw err;
+          },
+        );
+      entries.set(key, entry);
+      return entry.promise;
+    },
+    peek(key) {
+      const entry = entries.get(key);
+      return entry && entry.done ? entry.value : undefined;
+    },
+    invalidate() {
+      entries.clear();
+    },
+  };
+}
+
 // The short "not found" note beside the count: at most *max* words, then how
 // many more. '' when every word matched.
 export function missingTermsLabel(missing, max = 8) {

@@ -33,6 +33,8 @@ import {
   filterPartsByTerms,
   missingTermsLabel,
   otherUploadNames,
+  searchActionFor,
+  createSharedListLoader,
 } from './gallery-filter.js';
 
 // The virtual-scroll Browse gallery for the current index (null until chosen).
@@ -51,7 +53,9 @@ let indexFileTotal = 0;
 // typing does not refetch), and a counter that lets only the latest
 // buildGallery call touch the gallery when several overlap.
 let gallerySearchTerms = [];
-let galleryListCache = null;
+// The tag-filtered whole-index list the search narrows; see
+// createSharedListLoader for why one fetch serves every search.
+const galleryList = createSharedListLoader();
 let galleryBuildSeq = 0;
 
 // The gallery tag filter, the results tag filter (client-side slice of the
@@ -471,11 +475,11 @@ async function buildGallery(name, { reuseList = false } = {}) {
   const filter = tagFilter.query();
   const status = document.getElementById('gallery-status');
   const seq = ++galleryBuildSeq;
+  if (!reuseList) galleryList.invalidate();
   if (gallerySearchTerms.length) {
-    await buildSearchedGallery(name, filter, status, seq, reuseList);
+    await buildSearchedGallery(name, filter, status, seq);
     return;
   }
-  galleryListCache = null;
   const first = await withLoading(() =>
     api.listParts(name, { offset: 0, limit: PAGE_SIZE, ...filter }),
   );
@@ -508,16 +512,33 @@ async function buildGallery(name, { reuseList = false } = {}) {
   updateGalleryBulkBar(0);
 }
 
+function galleryListKey(name, filter) {
+  return JSON.stringify([name, filter]);
+}
+
+function loadGalleryList(name, filter) {
+  return galleryList.load(galleryListKey(name, filter), () =>
+    api.listAllParts(name, { ...filter, includePaths: true }),
+  );
+}
+
 // The searched variant of buildGallery: the same virtual-scroll gallery, fed
-// page slices of the locally narrowed list instead of server pages.
-async function buildSearchedGallery(name, filter, status, seq, reuseList) {
-  const key = JSON.stringify([name, filter]);
-  let all =
-    reuseList && galleryListCache && galleryListCache.key === key ? galleryListCache.items : null;
+// page slices of the locally narrowed list instead of server pages. Searches
+// made while the list loads share its one fetch; only the latest one renders,
+// with the words current when the list arrives. No full-screen overlay: the
+// gallery stays usable and the count line says what is being waited for.
+async function buildSearchedGallery(name, filter, status, seq) {
+  let all = galleryList.peek(galleryListKey(name, filter));
   if (!all) {
-    all = await withLoading(() => api.listAllParts(name, { ...filter, includePaths: true }));
-    if (seq !== galleryBuildSeq) return;
-    galleryListCache = { key, items: all };
+    status.textContent = 'Loading parts for search\u2026';
+    try {
+      all = await loadGalleryList(name, filter);
+    } catch (err) {
+      if (seq !== galleryBuildSeq) return;
+      status.textContent = 'Could not load the parts for the search.';
+      showError(err);
+      return;
+    }
   }
   if (seq !== galleryBuildSeq) return;
   const filtered = Object.keys(filter).length > 0;
@@ -553,7 +574,7 @@ function clearGallerySearch() {
   const input = document.getElementById('gallery-search');
   if (input) input.value = '';
   gallerySearchTerms = [];
-  galleryListCache = null;
+  galleryList.invalidate();
   syncGallerySearchClear();
 }
 
@@ -563,17 +584,17 @@ function syncGallerySearchClear() {
   if (clear) clear.hidden = !(input && input.value.trim());
 }
 
-// Wire the file-name search box: apply 300 ms after typing stops or at once on
-// Enter; Esc or the clear button resets it. It narrows the Gallery only, like
-// the tag filter -- search, map, Catalogue and Suggestions never read it.
+// Wire the file-name search box. Like the map's Find part box, Enter, Tab or
+// clicking away searches (searchActionFor); typing alone does not. Esc or the
+// clear button resets it at once. Focusing the box starts loading the part list
+// so it is usually there by the time the words are. It narrows the Gallery
+// only, like the tag filter -- search, map, Catalogue and Suggestions never
+// read it.
 function initGallerySearch() {
   const input = document.getElementById('gallery-search');
   const clear = document.getElementById('gallery-search-clear');
   if (!input) return;
-  let timer = null;
   const apply = () => {
-    clearTimeout(timer);
-    timer = null;
     const terms = parseSearchTerms(input.value);
     syncGallerySearchClear();
     if (JSON.stringify(terms) === JSON.stringify(gallerySearchTerms)) return;
@@ -584,19 +605,19 @@ function initGallerySearch() {
     input.value = '';
     apply();
   };
-  input.addEventListener('input', () => {
-    syncGallerySearchClear();
-    clearTimeout(timer);
-    timer = setTimeout(apply, 300);
-  });
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      apply();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      reset();
-    }
+  const onEvent = (e) => {
+    const action = searchActionFor(e);
+    // Tab keeps its focus move; Enter and Esc are consumed here.
+    if (action && e.type === 'keydown' && e.key !== 'Tab') e.preventDefault();
+    if (action === 'apply') apply();
+    else if (action === 'clear') reset();
+  };
+  input.addEventListener('input', syncGallerySearchClear);
+  for (const type of ['keydown', 'blur', 'change', 'search']) input.addEventListener(type, onEvent);
+  let refocusing = false;
+  input.addEventListener('focus', () => {
+    if (refocusing || !state.indexName || !tagFilter) return;
+    loadGalleryList(state.indexName, tagFilter.query()).catch(() => {});
   });
   // A single-line input drops the line breaks of a pasted list, gluing
   // "546.stp" and "1021.stp" into one word; turn them into spaces instead.
@@ -612,7 +633,10 @@ function initGallerySearch() {
   if (clear) {
     clear.addEventListener('click', () => {
       reset();
+      // Returning focus after a clear is not a sign a search is coming.
+      refocusing = true;
       input.focus();
+      refocusing = false;
     });
   }
   syncGallerySearchClear();
@@ -2667,7 +2691,7 @@ function initTagsUi() {
   // too: its tags -- and so which parts the filter admits -- may be stale.
   const reloadTagFilter = tagFilter.reload;
   tagFilter.reload = (...args) => {
-    galleryListCache = null;
+    galleryList.invalidate();
     return reloadTagFilter(...args);
   };
   // The results filter slices the search hits on the client. It has no Delete

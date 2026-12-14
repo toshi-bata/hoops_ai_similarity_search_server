@@ -32,12 +32,12 @@ def _node():
 @unittest.skipIf(_node() is None, "Node is not installed")
 class WebGalleryFilterTests(unittest.TestCase):
     def run_js(self, body):
-        """Run *body* with the module as ``m`` and ``parts``; return its JSON output."""
+        """Run *body* (it may await) with the module as ``m`` and ``parts``; return its JSON output."""
         url = _MODULE.resolve().as_uri()
         driver = (
             f"const m = await import({json.dumps(url)});\n"
             f"const parts = {json.dumps(_PARTS)};\n"
-            f"const out = (() => {{ {body} }})();\n"
+            f"const out = await (async () => {{ {body} }})();\n"
             "process.stdout.write(JSON.stringify(out));\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -104,6 +104,88 @@ class WebGalleryFilterTests(unittest.TestCase):
             " m.otherUploadNames({filename: 'x.stp', aliases: ['a.stp', 'b.stp', 'x.stp']})];"
         )
         self.assertEqual(out, ["989.stp", "", "", "a.stp, b.stp"])
+
+    # -- When the search runs ------------------------------------------------
+
+    def test_typing_does_not_search(self):
+        out = self.run_js(
+            "return [m.searchActionFor({type: 'input'}),"
+            " m.searchActionFor({type: 'keydown', key: '9'}),"
+            " m.searchActionFor({type: 'keydown', key: 'Backspace'}),"
+            " m.searchActionFor({type: 'paste'}), m.searchActionFor({type: 'focus'})];"
+        )
+        self.assertEqual(out, [None, None, None, None, None])
+
+    def test_enter_tab_and_leaving_the_box_search(self):
+        out = self.run_js(
+            "return [m.searchActionFor({type: 'keydown', key: 'Enter'}),"
+            " m.searchActionFor({type: 'keydown', key: 'Tab'}),"
+            " m.searchActionFor({type: 'blur'}), m.searchActionFor({type: 'change'}),"
+            " m.searchActionFor({type: 'search'})];"
+        )
+        self.assertEqual(out, ["apply"] * 5)
+
+    def test_escape_clears(self):
+        self.assertEqual(self.run_js("return m.searchActionFor({type: 'keydown', key: 'Escape'});"), "clear")
+
+    # -- One fetch for every search while the list loads ----------------------
+
+    def test_two_searches_share_one_fetch(self):
+        out = self.run_js(
+            "const l = m.createSharedListLoader(); let calls = 0; let release;"
+            "const fetcher = () => { calls++; return new Promise((r) => { release = r; }); };"
+            "const a = l.load('k', fetcher); const b = l.load('k', fetcher);"
+            "const before = l.peek('k'); await Promise.resolve(); await Promise.resolve();"
+            "release(['p']); const [ra, rb] = await Promise.all([a, b]);"
+            "const c = await l.load('k', fetcher);"
+            "return {calls, same: a === b, before: before === undefined, ra, rb, c, peek: l.peek('k')};"
+        )
+        self.assertEqual(
+            out,
+            {"calls": 1, "same": True, "before": True, "ra": ["p"], "rb": ["p"], "c": ["p"], "peek": ["p"]},
+        )
+
+    def test_a_list_fetched_for_an_older_search_is_kept(self):
+        # The caller that started the fetch is gone (a newer search superseded
+        # it); the list still lands in the cache for whoever asks next.
+        out = self.run_js(
+            "const l = m.createSharedListLoader(); let calls = 0;"
+            "l.load('k', () => { calls++; return Promise.resolve([1, 2]); });"
+            "await new Promise((r) => setTimeout(r, 0));"
+            "const again = await l.load('k', () => { calls++; return []; });"
+            "return {calls, again, peek: l.peek('k')};"
+        )
+        self.assertEqual(out, {"calls": 1, "again": [1, 2], "peek": [1, 2]})
+
+    def test_a_failed_fetch_is_not_kept(self):
+        out = self.run_js(
+            "const l = m.createSharedListLoader(); let calls = 0;"
+            "const err = await l.load('k', () => { calls++; throw new Error('boom'); })"
+            "  .then(() => null, (e) => e.message);"
+            "const ok = await l.load('k', () => { calls++; return ['x']; });"
+            "return {err, ok, calls};"
+        )
+        self.assertEqual(out, {"err": "boom", "ok": ["x"], "calls": 2})
+
+    def test_invalidate_drops_the_list_and_a_fetch_in_flight(self):
+        out = self.run_js(
+            "const l = m.createSharedListLoader(); let release;"
+            "await l.load('k', () => ['old']); l.invalidate();"
+            "const gone = l.peek('k') === undefined;"
+            "const p = l.load('k', () => new Promise((r) => { release = r; }));"
+            "await Promise.resolve(); await Promise.resolve(); l.invalidate();"
+            "release(['stale']); const caller = await p;"
+            "return {gone, caller, kept: l.peek('k') === undefined ? null : l.peek('k')};"
+        )
+        self.assertEqual(out, {"gone": True, "caller": ["stale"], "kept": None})
+
+    def test_only_the_last_loaded_key_is_kept(self):
+        out = self.run_js(
+            "const l = m.createSharedListLoader();"
+            "await l.load('a', () => ['A']); await l.load('b', () => ['B']);"
+            "return [l.peek('a') === undefined, l.peek('b')];"
+        )
+        self.assertEqual(out, [True, ["B"]])
 
 
 if __name__ == "__main__":
