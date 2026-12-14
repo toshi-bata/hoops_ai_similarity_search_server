@@ -210,6 +210,7 @@ def upload_CAD_file_persistent(upload_file: UploadFile) -> tuple[str, pathlib.Pa
         existed = dest_path.exists()
         if not existed:
             os.replace(tmp_path, dest_path)
+            _invalidate_store_aliases()
         return file_id, dest_path, existed
     finally:
         # No-op once the rename succeeded; cleans up on error or duplicate.
@@ -317,35 +318,78 @@ def map_persistent_CAD_files(file_ids: list[str]) -> dict[str, "pathlib.Path"]:
     return result
 
 
-def map_persistent_CAD_aliases(file_ids: list[str]) -> dict[str, list[str]]:
-    """Every original name each of *file_ids* was uploaded under, in one scan.
+# The store's names per file id, built by one directory scan and reused until
+# the store changes. The key is (store path, directory mtime, generation): the
+# mtime catches files added or removed behind the server's back, and the
+# generation -- bumped by this module's own upload and delete -- catches the
+# server's own writes even where the directory mtime is too coarse to tell two
+# changes apart. Guarded by locks._cad_aliases_cache_mutex (a leaf).
+_aliases_cache: Optional[tuple[tuple, dict[str, tuple[str, ...]]]] = None
+_store_generation = 0
 
-    Byte-identical files share a file_id, so the store can hold one id under
-    several names ("<sha256>_1002.stp", "<sha256>_989.stp"). The index keeps
-    only one of them (see :func:`map_persistent_CAD_files`); this returns all of
-    them so a client can find the part by any name it knows. Names are the
-    client-visible ones (:func:`original_filename`), sorted and de-duplicated.
-    Like :func:`map_persistent_CAD_files` the directory is read once, never
-    globbed per id. Ids with no stored file are omitted.
-    """
-    wanted = set(file_ids)
-    names: dict[str, set[str]] = {}
-    if not wanted:
-        return {}
+
+def _invalidate_store_aliases() -> None:
+    """Forget the cached store names; called after every write to the store."""
+    global _aliases_cache, _store_generation
+    from locks import _cad_aliases_cache_mutex
+
+    with _cad_aliases_cache_mutex:
+        _store_generation += 1
+        _aliases_cache = None
+
+
+def _store_aliases() -> dict[str, tuple[str, ...]]:
+    """Every stored file id -> its original names (sorted), cached per store state."""
+    global _aliases_cache
+    from locks import _cad_aliases_cache_mutex
+
     CAD_shared_dir = get_CAD_shared_dir()
-    if not CAD_shared_dir.exists():
+    try:
+        mtime = CAD_shared_dir.stat().st_mtime_ns
+    except OSError:
         return {}
+    with _cad_aliases_cache_mutex:
+        # Taken before the scan, so a write during the scan leaves a key that
+        # no longer matches and the next call scans again.
+        key = (str(CAD_shared_dir), mtime, _store_generation)
+        cached = _aliases_cache
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    names: dict[str, set[str]] = {}
     with os.scandir(CAD_shared_dir) as it:
         for entry in it:
             name = entry.name
-            if name[:64] not in wanted or name[64:65] != "_":
+            if name[64:65] != "_" or not _FILE_ID_RE.match(name[:64]):
                 continue
             if not entry.is_file():
                 continue
             alias = original_filename(name)
             if alias:
                 names.setdefault(name[:64], set()).add(alias)
-    return {fid: sorted(found) for fid, found in names.items()}
+    built = {fid: tuple(sorted(found)) for fid, found in names.items()}
+    with _cad_aliases_cache_mutex:
+        if _store_generation == key[2]:
+            _aliases_cache = (key, built)
+    return built
+
+
+def map_persistent_CAD_aliases(file_ids: list[str]) -> dict[str, list[str]]:
+    """Every original name each of *file_ids* was uploaded under.
+
+    Byte-identical files share a file_id, so the store can hold one id under
+    several names ("<sha256>_1002.stp", "<sha256>_989.stp"). The index keeps
+    only one of them (see :func:`map_persistent_CAD_files`); this returns all of
+    them so a client can find the part by any name it knows. Names are the
+    client-visible ones (:func:`original_filename`), sorted and de-duplicated.
+    The directory is read in one scan, never globbed per id, and that scan is
+    cached until the store changes, so paging through a listing does not rescan
+    it per page. Ids with no stored file are omitted.
+    """
+    wanted = set(file_ids)
+    if not wanted:
+        return {}
+    every = _store_aliases()
+    return {fid: list(every[fid]) for fid in wanted if fid in every}
 
 
 def original_filename(stored: Any) -> str:
@@ -370,6 +414,8 @@ def delete_persistent_CAD_file(file_id: str) -> bool:
     matches = list(CAD_shared_dir.glob(f"{file_id}_*"))
     for path in matches:
         path.unlink(missing_ok=True)
+    if matches:
+        _invalidate_store_aliases()
     return len(matches) > 0
 
 

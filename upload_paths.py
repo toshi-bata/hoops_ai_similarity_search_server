@@ -119,6 +119,48 @@ def read_all() -> dict:
     return _parse_document(doc)
 
 
+# The parsed store, reused while the file is unchanged. read_all() parses and
+# re-sanitises every recorded path, which a paged listing would otherwise repeat
+# for each page. The key is (path, mtime, size, file index, generation); the
+# generation is bumped by _write_all so this process's own writes are never
+# masked by a coarse mtime. Guarded by locks._upload_paths_cache_mutex (a leaf).
+_read_cache = None
+_write_generation = 0
+
+
+def _invalidate_read_cache() -> None:
+    global _read_cache, _write_generation
+    from locks import _upload_paths_cache_mutex
+
+    with _upload_paths_cache_mutex:
+        _write_generation += 1
+        _read_cache = None
+
+
+def _read_all_cached() -> dict:
+    """read_all(), cached per file state. Callers must not mutate the result."""
+    global _read_cache
+    from locks import _upload_paths_cache_mutex
+
+    path = _store_path()
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    with _upload_paths_cache_mutex:
+        # Stat before reading: a write in between leaves a key that no longer
+        # matches, so the next call reads again.
+        key = (str(path), st.st_mtime_ns, st.st_size, st.st_ino, _write_generation)
+        cached = _read_cache
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    data = read_all()
+    with _upload_paths_cache_mutex:
+        if _write_generation == key[4]:
+            _read_cache = (key, data)
+    return data
+
+
 def _write_all(data: dict) -> None:
     path = _store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,7 +171,10 @@ def _write_all(data: dict) -> None:
     )
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.replace(path)
+    finally:
+        _invalidate_read_cache()
 
 
 def record(pairs) -> int:
@@ -166,11 +211,16 @@ def record(pairs) -> int:
 
 
 def paths_for(file_ids) -> dict:
-    """Return the recorded paths for the asked-for ids that have any."""
+    """Return the recorded paths for the asked-for ids that have any.
+
+    Reads through the per-file-state cache; each list is a copy, so a caller
+    may change it without touching the cache.
+    """
     wanted = {f for f in (file_ids or ()) if isinstance(f, str)}
     if not wanted:
         return {}
-    return {fid: v for fid, v in read_all().items() if fid in wanted}
+    every = _read_all_cached()
+    return {fid: list(every[fid]) for fid in wanted if fid in every}
 
 
 def sanitize_duplicate_paths(raw) -> dict:

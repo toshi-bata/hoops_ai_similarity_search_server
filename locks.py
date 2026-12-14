@@ -32,7 +32,8 @@ while holding a later one.
   3. LEAF data-structure mutexes (never take another lock while holding one):
        _named_indexes_mutex, _named_searchers (guarded by the index lock),
        _assembly_matchers_mutex, _shape_map_cache_mutex, _embedding_cache_mutex,
-       _tags_cache_mutex, _search_cache_mutex.
+       _tags_cache_mutex, _search_cache_mutex, _cad_aliases_cache_mutex,
+       _upload_paths_cache_mutex.
 
   The per-index tags lock (_get_tags_lock(name)) is a sibling of the index
   lock, not below it: a tag edit touches no vectors, so it must not block
@@ -123,6 +124,16 @@ _UPLOAD_PATHS_LOCK = threading.Lock()
 def _get_upload_paths_lock() -> threading.Lock:
     """Return the process-wide lock over the client-supplied upload paths."""
     return _UPLOAD_PATHS_LOCK
+
+
+# Leaf mutexes over two in-memory read caches used by the parts listing: the
+# CAD store's names per file id (storage.py) and the parsed upload_paths.json
+# (upload_paths.py). Held only to read or swap a cached value -- never across
+# the directory scan or the file read -- and nothing is taken while holding one.
+# The upload-paths cache mutex may be taken while _UPLOAD_PATHS_LOCK is held
+# (record() invalidates after writing), never the other way round.
+_cad_aliases_cache_mutex = threading.Lock()
+_upload_paths_cache_mutex = threading.Lock()
 
 
 # Per-index lock held for the whole of a matcher build, so two callers wanting

@@ -134,6 +134,58 @@ class TestSeveralPathsPerFileId(unittest.TestCase):
             self.assertEqual(upload_paths.record([("../x", "a/x.stp")]), 0)
 
 
+class TestPathsForCache(unittest.TestCase):
+    """paths_for parses the file once per state, and never answers from an old one."""
+
+    def _reads(self):
+        real = upload_paths.read_all
+        calls = []
+
+        def counting():
+            calls.append(1)
+            return real()
+
+        patcher = patch.object(upload_paths, "read_all", counting)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_pages_parse_the_file_once(self):
+        with _store(self):
+            upload_paths.record([(SHA_A, "a/x.stp"), (SHA_B, "b/y.stp")])
+            calls = self._reads()
+            self.assertEqual(upload_paths.paths_for([SHA_A]), {SHA_A: ["a/x.stp"]})
+            self.assertEqual(upload_paths.paths_for([SHA_B]), {SHA_B: ["b/y.stp"]})
+            self.assertEqual(len(calls), 1)
+
+    def test_a_record_shows_at_once(self):
+        with _store(self):
+            upload_paths.record([(SHA_A, "a/x.stp")])
+            upload_paths.paths_for([SHA_A])
+            upload_paths.record([(SHA_A, "b/x.stp")])
+            self.assertEqual(upload_paths.paths_for([SHA_A]), {SHA_A: ["a/x.stp", "b/x.stp"]})
+
+    def test_an_edit_behind_the_server_is_seen(self):
+        import os
+        import time
+
+        with _store(self) as path:
+            upload_paths.record([(SHA_A, "a/x.stp")])
+            upload_paths.paths_for([SHA_A])
+            path.write_text(json.dumps({
+                "schema_version": 1, "paths": {SHA_A: ["c/x.stp"]},
+            }), encoding="utf-8")
+            bumped = time.time() + 5
+            os.utime(path, (bumped, bumped))
+            self.assertEqual(upload_paths.paths_for([SHA_A]), {SHA_A: ["c/x.stp"]})
+
+    def test_a_caller_cannot_change_the_cache(self):
+        with _store(self):
+            upload_paths.record([(SHA_A, "a/x.stp")])
+            upload_paths.paths_for([SHA_A])[SHA_A].append("evil")
+            self.assertEqual(upload_paths.paths_for([SHA_A]), {SHA_A: ["a/x.stp"]})
+
+
 class TestFallbackForDataWithoutPaths(unittest.TestCase):
     """Everything uploaded before this existed has no recorded path."""
 
@@ -190,6 +242,60 @@ class TestAliasesFromTheStore(unittest.TestCase):
     def test_a_missing_store_gives_nothing(self):
         with patch.object(storage, "get_CAD_shared_dir", lambda: Path(self._tmp.name) / "nope"):
             self.assertEqual(storage.map_persistent_CAD_aliases([SHA_A]), {})
+
+
+class TestAliasCacheFollowsTheStore(TestAliasesFromTheStore):
+    """Pages reuse one scan, but never see a store older than the last write."""
+
+    def _scans(self):
+        real = storage.os.scandir
+        calls = []
+
+        def counting(path):
+            calls.append(path)
+            return real(path)
+
+        patcher = patch.object(storage.os, "scandir", counting)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_consecutive_pages_scan_once(self):
+        calls = self._scans()
+        storage.map_persistent_CAD_aliases([SHA_A])
+        storage.map_persistent_CAD_aliases([SHA_B])
+        self.assertEqual(len(calls), 1)
+
+    def test_an_upload_under_a_new_name_shows_at_once(self):
+        import io
+        from types import SimpleNamespace
+
+        storage.map_persistent_CAD_aliases([SHA_A])
+        fid, _, existed = storage.upload_CAD_file_persistent(
+            SimpleNamespace(filename="new.stp", file=io.BytesIO(b"payload"))
+        )
+        self.assertFalse(existed)
+        self.assertEqual(storage.map_persistent_CAD_aliases([fid]), {fid: ["new.stp"]})
+
+    def test_a_delete_shows_at_once(self):
+        storage.map_persistent_CAD_aliases([SHA_A])
+        self.assertTrue(storage.delete_persistent_CAD_file(SHA_A))
+        self.assertEqual(storage.map_persistent_CAD_aliases([SHA_A]), {})
+
+    def test_a_file_placed_behind_the_server_is_seen_by_mtime(self):
+        import os
+        import time
+
+        storage.map_persistent_CAD_aliases([SHA_A])
+        store = Path(self._tmp.name)
+        (store / f"{SHA_A}_late.stp").write_bytes(b"x")
+        bumped = time.time() + 5
+        os.utime(store, (bumped, bumped))
+        self.assertIn("late.stp", storage.map_persistent_CAD_aliases([SHA_A])[SHA_A])
+
+    def test_a_caller_cannot_change_the_cache(self):
+        storage.map_persistent_CAD_aliases([SHA_B])[SHA_B].append("x.stp")
+        self.assertEqual(storage.map_persistent_CAD_aliases([SHA_B]), {SHA_B: ["only.stp"]})
 
 
 class TestReportHidesServerPaths(unittest.TestCase):

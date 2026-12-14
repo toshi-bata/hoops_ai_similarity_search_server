@@ -563,6 +563,11 @@ def remove_from_index(name: str, part_ids: list[str]) -> dict[str, Any]:
     return {"name": name, "removed": len(part_ids), "index_count": len(vs.get_ids())}
 
 
+# Pages at least this long check thumbnails / SCS with one directory scan each
+# (index_registry._index_asset_ids) rather than a resolve() per file.
+_BULK_ASSET_SCAN_MIN_ITEMS = 200
+
+
 def list_index_parts(
     name: str,
     offset: int = 0,
@@ -627,16 +632,25 @@ def list_index_parts(
     page = items[offset : offset + limit]
 
     # Resolve asset existence (path-traversal safe) and drop the raw rel paths.
+    # A large page reads each asset directory once instead of resolving every
+    # file: per-file resolve() dominated a 2000-item page (~1.5 s on Windows).
+    # Small pages (the gallery's 60) keep the per-file check, which is cheaper
+    # than listing a directory of the whole index.
+    if len(page) >= _BULK_ASSET_SCAN_MIN_ITEMS:
+        thumb_ids = index_registry._index_asset_ids(name, "thumbnail")
+        scs_ids = index_registry._index_asset_ids(name, "scs")
+
+        def has_asset(pid: str, asset: str) -> bool:
+            return pid in (thumb_ids if asset == "thumbnail" else scs_ids)
+    else:
+
+        def has_asset(pid: str, asset: str) -> bool:
+            return index_registry._resolve_index_asset(name, pid, asset) is not None
+
     result_items: list[dict[str, Any]] = []
     for it in page:
-        has_thumbnail = (
-            it.get("thumbnail") is not None
-            and index_registry._resolve_index_asset(name, it["id"], "thumbnail") is not None
-        )
-        has_scs = (
-            it.get("scs") is not None
-            and index_registry._resolve_index_asset(name, it["id"], "scs") is not None
-        )
+        has_thumbnail = it.get("thumbnail") is not None and has_asset(it["id"], "thumbnail")
+        has_scs = it.get("scs") is not None and has_asset(it["id"], "scs")
         result_items.append(
             {
                 "id": it["id"],

@@ -2050,6 +2050,45 @@ def _resolve_index_asset(name: str, part_id: str, asset: str) -> Optional[pathli
     return candidate if candidate.is_file() else None
 
 
+def _index_asset_ids(name: str, asset: str) -> set[str]:
+    """The part ids with a thumbnail/scs file, from one scan of its directory.
+
+    Gives the answer :func:`_resolve_index_asset` gives per id, for a whole
+    listing page at once: on Windows each per-id call costs ~0.4 ms in
+    ``resolve()``, so 2000 items x 2 assets took ~1.5 s. A name returned by the
+    scan is a direct child of the asset directory, so it cannot escape it; the
+    directory itself is checked to resolve inside the index, and any entry that
+    is a link is still judged by :func:`_resolve_index_asset`, as before.
+    """
+    _validate_index_name(name)
+    if asset == "thumbnail":
+        sub, ext = "thumbnails", ".png"
+    elif asset == "scs":
+        sub, ext = "scs", ".scs"
+    else:
+        return set()
+    asset_dir = config.INDEXES_DIR / name / sub
+    try:
+        asset_dir.resolve().relative_to((config.INDEXES_DIR / name).resolve())
+    except (OSError, ValueError):
+        return set()
+    found: set[str] = set()
+    try:
+        with os.scandir(asset_dir) as it:
+            for entry in it:
+                if not entry.name.endswith(ext):
+                    continue
+                pid = entry.name[: -len(ext)]
+                if entry.is_symlink():
+                    if _resolve_index_asset(name, pid, asset) is not None:
+                        found.add(pid)
+                elif entry.is_file(follow_symlinks=False):
+                    found.add(pid)
+    except OSError:
+        return set()
+    return found
+
+
 def _file_body_counts(vs: Any, ids: list[str]) -> "Counter[str]":
     """Count body rows per file id from the store's public per-row metadata.
 

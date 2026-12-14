@@ -797,6 +797,64 @@ class TestListPartsTagFilter(_TagsBase):
         )
 
 
+class TestListPartsAssetScan(_TagsBase):
+    """A large page checks thumbnails/SCS by one directory scan, same answers."""
+
+    def setUp(self):
+        super().setUp()
+        self.ids = [f"{i:064x}" for i in range(260)]
+        rows = [
+            {"file_id": fid, "filename": f"{i}.stp", "kind": "part", "bodies": 1,
+             "thumbnail": "t", "scs": "s"}
+            for i, fid in enumerate(self.ids)
+        ]
+        vs = MagicMock()
+        vs.iter_metadata.side_effect = lambda: iter(rows)
+        self._saved_load = index_registry._load_named_index
+        index_registry._load_named_index = lambda name: vs
+        base = config.INDEXES_DIR / self.NAME
+        (base / "thumbnails").mkdir()
+        (base / "scs").mkdir()
+        for fid in self.ids[::3]:
+            (base / "thumbnails" / f"{fid}.png").write_bytes(b"p")
+        for fid in self.ids[::5]:
+            (base / "scs" / f"{fid}.scs").write_bytes(b"s")
+        # A directory that only looks like an asset is not one.
+        (base / "thumbnails" / f"{self.ids[1]}.png").mkdir()
+
+    def tearDown(self):
+        index_registry._load_named_index = self._saved_load
+        super().tearDown()
+
+    def _flags(self, limit):
+        out = core.list_index_parts(self.NAME, limit=limit)
+        return {it["id"]: (it["has_thumbnail"], it["has_scs"]) for it in out["items"]}
+
+    def test_bulk_and_per_file_agree(self):
+        from unittest.mock import patch
+
+        bulk = self._flags(2000)
+        with patch.object(core, "_BULK_ASSET_SCAN_MIN_ITEMS", 10**9):
+            per_file = self._flags(2000)
+        self.assertEqual(bulk, per_file)
+        self.assertEqual(sum(t for t, _ in bulk.values()), len(self.ids[::3]))
+        self.assertEqual(sum(s for _, s in bulk.values()), len(self.ids[::5]))
+        self.assertFalse(bulk[self.ids[1]][0])
+
+    def test_a_large_page_does_not_resolve_per_file(self):
+        from unittest.mock import patch
+
+        with patch.object(index_registry, "_resolve_index_asset") as per_file:
+            self._flags(2000)
+        per_file.assert_not_called()
+
+    def test_a_missing_asset_directory_means_no_assets(self):
+        import shutil
+
+        shutil.rmtree(config.INDEXES_DIR / self.NAME / "scs")
+        self.assertFalse(any(s for _, s in self._flags(2000).values()))
+
+
 class TestTagEndpoints(_TagsBase):
     """Router behaviour: status codes, ETag headers and the confirm gate."""
 
