@@ -317,6 +317,37 @@ def map_persistent_CAD_files(file_ids: list[str]) -> dict[str, "pathlib.Path"]:
     return result
 
 
+def map_persistent_CAD_aliases(file_ids: list[str]) -> dict[str, list[str]]:
+    """Every original name each of *file_ids* was uploaded under, in one scan.
+
+    Byte-identical files share a file_id, so the store can hold one id under
+    several names ("<sha256>_1002.stp", "<sha256>_989.stp"). The index keeps
+    only one of them (see :func:`map_persistent_CAD_files`); this returns all of
+    them so a client can find the part by any name it knows. Names are the
+    client-visible ones (:func:`original_filename`), sorted and de-duplicated.
+    Like :func:`map_persistent_CAD_files` the directory is read once, never
+    globbed per id. Ids with no stored file are omitted.
+    """
+    wanted = set(file_ids)
+    names: dict[str, set[str]] = {}
+    if not wanted:
+        return {}
+    CAD_shared_dir = get_CAD_shared_dir()
+    if not CAD_shared_dir.exists():
+        return {}
+    with os.scandir(CAD_shared_dir) as it:
+        for entry in it:
+            name = entry.name
+            if name[:64] not in wanted or name[64:65] != "_":
+                continue
+            if not entry.is_file():
+                continue
+            alias = original_filename(name)
+            if alias:
+                names.setdefault(name[:64], set()).add(alias)
+    return {fid: sorted(found) for fid, found in names.items()}
+
+
 def original_filename(stored: Any) -> str:
     """The name a client uploaded a file under, from its stored name or path.
 

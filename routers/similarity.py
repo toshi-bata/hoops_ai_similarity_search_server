@@ -711,6 +711,13 @@ class IndexPartItem(BaseModel):
             "(display only). Present only with include_paths=true."
         ),
     )
+    aliases: Optional[list[str]] = Field(
+        None,
+        description=(
+            "Every name this file's content was uploaded under (byte-identical "
+            "uploads share one id), sorted. Present only with include_paths=true."
+        ),
+    )
 
 
 class TagCount(BaseModel):
@@ -2215,7 +2222,8 @@ def list_index_parts(
         False,
         description=(
             "Add each item's recorded upload paths (`paths`, e.g. "
-            "'bearing/1021.stp'); an empty list when none were recorded."
+            "'bearing/1021.stp'; an empty list when none were recorded) and "
+            "every name its content was uploaded under (`aliases`)."
         ),
     ),
 ):
@@ -2224,8 +2232,8 @@ def list_index_parts(
     ``thumbnail_url`` / ``scs_url`` are absolute URLs to the per-part asset
     endpoints, or ``null`` when the asset does not exist on disk. Tag filters
     are applied before pagination, so ``total`` reflects the filter.
-    ``paths`` stays ``null`` unless *include_paths* is set, so existing
-    callers see the listing they always did.
+    ``paths`` and ``aliases`` stay ``null`` unless *include_paths* is set, so
+    existing callers see the listing they always did.
     """
     try:
         _validate_name_or_raise(name)
@@ -2257,11 +2265,9 @@ def list_index_parts(
 
     base = str(request.base_url).rstrip("/")
     # Only the page's ids: the store is read once per request, not per item.
-    paths_by_id = (
-        core.upload_paths_for([it["id"] for it in result["items"]])
-        if include_paths
-        else None
-    )
+    page_ids = [it["id"] for it in result["items"]]
+    paths_by_id = core.upload_paths_for(page_ids) if include_paths else None
+    aliases_by_id = storage.map_persistent_CAD_aliases(page_ids) if include_paths else None
     items = []
     for it in result["items"]:
         pid = it["id"]
@@ -2286,6 +2292,9 @@ def list_index_parts(
                 registered_at=it.get("registered_at"),
                 tags=it.get("tags") or [],
                 paths=list(paths_by_id.get(pid, [])) if paths_by_id is not None else None,
+                aliases=(
+                    list(aliases_by_id.get(pid, [])) if aliases_by_id is not None else None
+                ),
             )
         )
     return IndexPartsResponse(

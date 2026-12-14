@@ -155,6 +155,43 @@ class TestFallbackForDataWithoutPaths(unittest.TestCase):
         self.assertEqual(storage.original_filename(""), "")
 
 
+class TestAliasesFromTheStore(unittest.TestCase):
+    """Byte-identical uploads share an id; every name they came under is kept."""
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        store = Path(self._tmp.name)
+        for name in (
+            f"{SHA_A}_b.stp", f"{SHA_A}_a.stp", f"{SHA_A}_Z.STEP",
+            f"{SHA_B}_only.stp", "c" * 64 + "_other.stp",
+            ".upload_x.part", "notes.txt",
+        ):
+            (store / name).write_bytes(b"x")
+        (store / f"{SHA_B}_dir").mkdir()
+        patcher = patch.object(storage, "get_CAD_shared_dir", lambda: store)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_every_name_of_each_wanted_id_sorted(self):
+        self.assertEqual(
+            storage.map_persistent_CAD_aliases([SHA_A, SHA_B, SHA_A]),
+            {SHA_A: ["Z.STEP", "a.stp", "b.stp"], SHA_B: ["only.stp"]},
+        )
+
+    def test_unknown_and_empty_requests_give_nothing(self):
+        self.assertEqual(storage.map_persistent_CAD_aliases(["d" * 64]), {})
+        self.assertEqual(storage.map_persistent_CAD_aliases([]), {})
+
+    def test_the_one_path_per_id_rule_is_unchanged(self):
+        self.assertEqual(list(storage.map_persistent_CAD_files([SHA_A])), [SHA_A])
+
+    def test_a_missing_store_gives_nothing(self):
+        with patch.object(storage, "get_CAD_shared_dir", lambda: Path(self._tmp.name) / "nope"):
+            self.assertEqual(storage.map_persistent_CAD_aliases([SHA_A]), {})
+
+
 class TestReportHidesServerPaths(unittest.TestCase):
     """A tripwire: putting a stored path back into the report must fail here."""
 

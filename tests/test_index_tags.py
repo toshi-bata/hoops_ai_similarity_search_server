@@ -766,21 +766,34 @@ class TestListPartsTagFilter(_TagsBase):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from routers.similarity import router
+        import storage
         import upload_paths
 
         app = FastAPI()
         app.include_router(router)
         client = TestClient(app)
         store = pathlib.Path(self._tmp.name) / "upload_paths.json"
-        with patch.object(upload_paths, "_store_path", lambda: store):
+        cad_store = pathlib.Path(self._tmp.name) / "cad"
+        cad_store.mkdir()
+        for stored in (f"{ID_A}_a.stp", f"{ID_A}_copy of a.stp", f"{ID_C}_c.stp"):
+            (cad_store / stored).write_bytes(b"x")
+        with patch.object(upload_paths, "_store_path", lambda: store), patch.object(
+            storage, "get_CAD_shared_dir", lambda: cad_store
+        ):
             upload_paths.record([(ID_A, "bearing/a.stp"), (ID_A, "spare/a.stp")])
             url = f"/similarity/index/{self.NAME}/parts"
             plain = client.get(url).json()["items"]
             self.assertTrue(all(it["paths"] is None for it in plain))
+            self.assertTrue(all(it["aliases"] is None for it in plain))
             items = client.get(url + "?include_paths=true&kind=part").json()["items"]
         self.assertEqual(
             {it["id"]: it["paths"] for it in items},
             {ID_A: ["bearing/a.stp", "spare/a.stp"], ID_B: []},
+        )
+        # Every stored name of the id, whatever the index chose as `filename`.
+        self.assertEqual(
+            {it["id"]: it["aliases"] for it in items},
+            {ID_A: ["a.stp", "copy of a.stp"], ID_B: []},
         )
 
 
