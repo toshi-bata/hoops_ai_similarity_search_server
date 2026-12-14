@@ -416,6 +416,17 @@
                deliberately ignore it, so a lingering filter never silently
                scopes them. -->
           <div id="tag-filter" class="tag-filter"></div>
+          <!-- File-name search: narrows the gallery to parts whose file name
+               contains, or whose id starts with, any of the words (comma /
+               space / newline separated); a word with '/' matches the
+               recorded upload path. Combined with the filter above, and, like
+               it, ignored by the search, the map, Catalogue and Suggestions. -->
+          <div class="gallery-search">
+            <input id="gallery-search" type="search" autocomplete="off" spellcheck="false"
+                   placeholder="File name or id (comma / space / newline separated)"
+                   aria-label="Filter the gallery by file name or id" />
+            <button id="gallery-search-clear" type="button" title="Clear the search" hidden>&times;</button>
+          </div>
           <!-- Part count for the current index and gallery filter (shown /
                total). Placed directly under the filter so the effect of a
                filter is visible right where it is chosen. -->

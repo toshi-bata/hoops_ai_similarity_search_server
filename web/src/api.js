@@ -164,11 +164,40 @@ export function getEmbeddingPlan(fileCount) {
 
 // GET /similarity/index/{name}/parts -> paginated file-level listing.
 // Returns { total, offset, limit, items: [{ id, filename, kind, bodies,
-// thumbnail_url, scs_url, registered_at, tags }] }.
-export function listParts(name, { offset = 0, limit = 60, kind, tags, tagMode, tagged } = {}) {
+// thumbnail_url, scs_url, registered_at, tags }] }. With includePaths each
+// item also carries `paths`, the upload paths recorded for it (may be []).
+export function listParts(
+  name,
+  { offset = 0, limit = 60, kind, tags, tagMode, tagged, includePaths } = {},
+) {
   return request(`/similarity/index/${encodeURIComponent(name)}/parts`, {
-    query: { offset, limit, kind, tags, tag_mode: tagMode, tagged },
+    query: {
+      offset,
+      limit,
+      kind,
+      tags,
+      tag_mode: tagMode,
+      tagged,
+      include_paths: includePaths ? true : undefined,
+    },
   });
+}
+
+// Every part matching a /parts filter, paged at the server's maximum. Used by
+// the Gallery's file-name search, which narrows the full filtered list on the
+// client. Returns the items array.
+export async function listAllParts(name, filter = {}) {
+  const pageSize = 2000; // the server's maximum page size
+  const items = [];
+  let offset = 0;
+  for (;;) {
+    const page = await listParts(name, { ...filter, offset, limit: pageSize });
+    const got = page.items || [];
+    items.push(...got);
+    offset += pageSize;
+    if (offset >= (page.total || 0) || got.length === 0) break;
+  }
+  return items;
 }
 
 // Collect the file ids of every part matching a tag filter, paging through the

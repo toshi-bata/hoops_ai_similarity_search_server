@@ -28,6 +28,11 @@ import { createRegister } from './register.js';
 import { initViewportTheme } from './viewport-theme.js';
 import { setScoreProfile, scoreDefaults } from './score-profile.js';
 import { createTagSuggestions } from './tag-suggest-view.js';
+import {
+  parseSearchTerms,
+  filterPartsByTerms,
+  missingTermsLabel,
+} from './gallery-filter.js';
 
 // The virtual-scroll Browse gallery for the current index (null until chosen).
 let gallery = null;
@@ -39,6 +44,14 @@ let currentIndexStats = null;
 // The unfiltered part (file) count of the current index, captured when the
 // gallery is built with no filter, so a filtered view can show "shown / total".
 let indexFileTotal = 0;
+
+// The Gallery's file-name search (the box under the tag filter): the parsed
+// words, the full tag-filtered list it narrows (cached per index + filter so
+// typing does not refetch), and a counter that lets only the latest
+// buildGallery call touch the gallery when several overlap.
+let gallerySearchTerms = [];
+let galleryListCache = null;
+let galleryBuildSeq = 0;
 
 // The gallery tag filter, the results tag filter (client-side slice of the
 // search hits) and the per-part tag editor. All are created once and pointed at
@@ -425,6 +438,8 @@ async function onIndexChosen(name) {
   // Drop any search results from the previous index so they cannot linger in
   // the Results tab or feed an Estimate against the new index.
   if (search) search.reset();
+  // The file-name search belongs to the previous index's parts.
+  clearGallerySearch();
   // Same for the catalogue: its node ids belong to the previous index's tree.
   invalidateCatalogue('Index changed.');
   if (tagSuggestions) tagSuggestions.clear();
@@ -448,12 +463,22 @@ async function onIndexChosen(name) {
 // Build (or rebuild) the Browse gallery for `name`, applying the current
 // filter. Called when the index changes and whenever the filter changes,
 // because the filter changes both the total and which parts each page returns.
-async function buildGallery(name) {
+// With search words, the whole tag-filtered list is fetched (with upload paths)
+// and narrowed here; `reuseList` reuses the last such list, and is set only
+// when the words alone changed (anything else may have changed the parts).
+async function buildGallery(name, { reuseList = false } = {}) {
   const filter = tagFilter.query();
   const status = document.getElementById('gallery-status');
+  const seq = ++galleryBuildSeq;
+  if (gallerySearchTerms.length) {
+    await buildSearchedGallery(name, filter, status, seq, reuseList);
+    return;
+  }
+  galleryListCache = null;
   const first = await withLoading(() =>
     api.listParts(name, { offset: 0, limit: PAGE_SIZE, ...filter }),
   );
+  if (seq !== galleryBuildSeq) return;
   state.total = first.total;
   // Remember the full count when unfiltered, then show "shown / total" once a
   // filter is applied so the user sees how much the filter narrowed the index.
@@ -478,6 +503,116 @@ async function buildGallery(name) {
   // The gallery was recreated, so its multi-select set is empty again. Reset the
   // bulk-tag bar.
   updateGalleryBulkBar(0);
+}
+
+// The searched variant of buildGallery: the same virtual-scroll gallery, fed
+// page slices of the locally narrowed list instead of server pages.
+async function buildSearchedGallery(name, filter, status, seq, reuseList) {
+  const key = JSON.stringify([name, filter]);
+  let all =
+    reuseList && galleryListCache && galleryListCache.key === key ? galleryListCache.items : null;
+  if (!all) {
+    all = await withLoading(() => api.listAllParts(name, { ...filter, includePaths: true }));
+    if (seq !== galleryBuildSeq) return;
+    galleryListCache = { key, items: all };
+  }
+  if (seq !== galleryBuildSeq) return;
+  const filtered = Object.keys(filter).length > 0;
+  if (!filtered) indexFileTotal = all.length;
+  // "not found" is judged against the tag-filtered list, i.e. what could show.
+  const { items, missing } = filterPartsByTerms(all, gallerySearchTerms);
+  state.total = items.length;
+  status.textContent = `${items.length} / ${indexFileTotal} part(s) in "${name}".`;
+  const note = missingTermsLabel(missing);
+  if (note) {
+    const span = document.createElement('span');
+    span.className = 'gallery-status-missing';
+    span.textContent = note;
+    span.title = `Not found: ${missing.join(', ')}`;
+    status.append(' ', span);
+  }
+
+  if (gallery) gallery.destroy();
+  gallery = createGallery({
+    viewport: document.getElementById('gallery-grid'),
+    total: items.length,
+    fetchPage: (offset, limit) => Promise.resolve(items.slice(offset, offset + limit)),
+    onSelect: onGallerySelect,
+    onActivate: onGalleryActivate,
+    onEmptyClick: onGalleryDeselect,
+    onSelectionChange: updateGalleryBulkBar,
+  });
+  updateGalleryBulkBar(0);
+}
+
+// Reset the file-name search without rebuilding (the caller rebuilds).
+function clearGallerySearch() {
+  const input = document.getElementById('gallery-search');
+  if (input) input.value = '';
+  gallerySearchTerms = [];
+  galleryListCache = null;
+  syncGallerySearchClear();
+}
+
+function syncGallerySearchClear() {
+  const input = document.getElementById('gallery-search');
+  const clear = document.getElementById('gallery-search-clear');
+  if (clear) clear.hidden = !(input && input.value.trim());
+}
+
+// Wire the file-name search box: apply 300 ms after typing stops or at once on
+// Enter; Esc or the clear button resets it. It narrows the Gallery only, like
+// the tag filter -- search, map, Catalogue and Suggestions never read it.
+function initGallerySearch() {
+  const input = document.getElementById('gallery-search');
+  const clear = document.getElementById('gallery-search-clear');
+  if (!input) return;
+  let timer = null;
+  const apply = () => {
+    clearTimeout(timer);
+    timer = null;
+    const terms = parseSearchTerms(input.value);
+    syncGallerySearchClear();
+    if (JSON.stringify(terms) === JSON.stringify(gallerySearchTerms)) return;
+    gallerySearchTerms = terms;
+    if (state.indexName) buildGallery(state.indexName, { reuseList: true }).catch(() => {});
+  };
+  const reset = () => {
+    input.value = '';
+    apply();
+  };
+  input.addEventListener('input', () => {
+    syncGallerySearchClear();
+    clearTimeout(timer);
+    timer = setTimeout(apply, 300);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      apply();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      reset();
+    }
+  });
+  // A single-line input drops the line breaks of a pasted list, gluing
+  // "546.stp" and "1021.stp" into one word; turn them into spaces instead.
+  input.addEventListener('paste', (e) => {
+    const text = e.clipboardData && e.clipboardData.getData('text');
+    if (!text || !/[\r\n]/.test(text)) return;
+    e.preventDefault();
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    input.setRangeText(text.replace(/[\r\n]+/g, ' ').trim(), start, end, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  if (clear) {
+    clear.addEventListener('click', () => {
+      reset();
+      input.focus();
+    });
+  }
+  syncGallerySearchClear();
 }
 
 // -- Catalogue --------------------------------------------------------------
@@ -2516,10 +2651,19 @@ function initGalleryBulkUi() {
 }
 
 function initTagsUi() {
+  initGallerySearch();
   tagFilter = createTagFilter({
     container: document.getElementById('tag-filter'),
     onChange: () => onTagFilterChange().catch(() => {}),
   });
+  // Every tag write (editor, bulk tagging, Catalogue, Suggestions, delete)
+  // reloads the filter's tag list, so drop the search's cached part list there
+  // too: its tags -- and so which parts the filter admits -- may be stale.
+  const reloadTagFilter = tagFilter.reload;
+  tagFilter.reload = (...args) => {
+    galleryListCache = null;
+    return reloadTagFilter(...args);
+  };
   // The results filter slices the search hits on the client. It has no Delete
   // and no kind options (the search kind is already fixed); changing it just
   // re-renders the shown results.

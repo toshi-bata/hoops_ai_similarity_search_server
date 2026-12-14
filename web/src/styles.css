@@ -320,6 +320,37 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+/* File-name search under the tag filter (Gallery only). */
+.gallery-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: #fafbfc;
+}
+
+.gallery-search input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  padding: 4px 6px;
+}
+
+.gallery-search button {
+  flex: none;
+  font-size: 13px;
+  line-height: 1;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.gallery-status-missing {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--error-text);
+}
+
 /* Scroll viewport. It scrolls; the inner .gallery-spacer supplies the full
    height for all parts so the scrollbar reflects the whole index. */
 .gallery-grid {
