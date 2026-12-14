@@ -4,11 +4,16 @@
 // The search box takes many words at once -- typically a list of file names
 // pasted from a spreadsheet or a report -- separated by commas, spaces or
 // newlines. A part is shown when ANY word matches it:
-//   - a word without '/' matches a part whose file name contains it (case-
-//     insensitive) or whose file_id starts with it;
+//   - a word without '/' matches a part whose file name, or any other name
+//     its content was uploaded under (item.aliases), contains it (case-
+//     insensitive), or whose file_id starts with it. Byte-identical files share
+//     one id, and the index lists only one of their names, so 989.stp is found
+//     even when the part is listed as 1002.stp;
 //   - a word with '/' (e.g. 'bearing/1021.stp') is matched against the paths
-//     the uploading client recorded for the part (item.paths, from
-//     GET .../parts?include_paths=true), as a case-insensitive substring. TMCAD
+//     the uploading client recorded for the part (item.paths), as a case-
+//     insensitive substring; a path ends in its file name, so that part of the
+//     word is matched too. Both lists come from
+//     GET .../parts?include_paths=true, which the searched gallery always uses. TMCAD
 //     reuses names like 1021.stp across folders, so the folder is what tells
 //     them apart. A backslash in a word counts as '/'.
 // The tag filter is applied by the server first; this narrows its result.
@@ -43,6 +48,8 @@ export function termMatchesPart(term, part) {
   }
   const name = typeof part.filename === 'string' ? part.filename.toLowerCase() : '';
   if (name && name.includes(word)) return true;
+  const aliases = Array.isArray(part.aliases) ? part.aliases : [];
+  if (aliases.some((a) => typeof a === 'string' && a.toLowerCase().includes(word))) return true;
   const id = typeof part.id === 'string' ? part.id.toLowerCase() : '';
   return Boolean(id) && id.startsWith(word);
 }
@@ -71,9 +78,13 @@ export function filterPartsByTerms(parts, terms) {
   return { items, missing: words.filter((t) => !hit.has(t)) };
 }
 
-// Whether any word needs the recorded upload paths.
-export function termsNeedPaths(terms) {
-  return (Array.isArray(terms) ? terms : []).some((t) => /[/\\]/.test(String(t)));
+// The part's other upload names for the properties pane ("Also uploaded as"):
+// its aliases minus the listed file name, comma separated. '' unless the
+// content was uploaded under at least two names.
+export function otherUploadNames(part) {
+  const aliases = part && Array.isArray(part.aliases) ? part.aliases : [];
+  if (aliases.length < 2) return '';
+  return aliases.filter((a) => a !== part.filename).join(', ');
 }
 
 // The short "not found" note beside the count: at most *max* words, then how

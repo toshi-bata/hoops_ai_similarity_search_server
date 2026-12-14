@@ -32,6 +32,7 @@ import {
   parseSearchTerms,
   filterPartsByTerms,
   missingTermsLabel,
+  otherUploadNames,
 } from './gallery-filter.js';
 
 // The virtual-scroll Browse gallery for the current index (null until chosen).
@@ -494,7 +495,9 @@ async function buildGallery(name, { reuseList = false } = {}) {
     viewport: document.getElementById('gallery-grid'),
     total: first.total,
     fetchPage: (offset, limit) =>
-      api.listParts(name, { offset, limit, ...filter }).then((page) => page.items),
+      api
+        .listParts(name, { offset, limit, ...filter, includePaths: true })
+        .then((page) => page.items),
     onSelect: onGallerySelect,
     onActivate: onGalleryActivate,
     onEmptyClick: onGalleryDeselect,
@@ -1318,6 +1321,9 @@ function showPartProperties(part) {
   const dl = document.getElementById('part-props');
   fillProps(dl, [
     ['File', part.filename],
+    // Gallery items carry aliases (include_paths); other sources do not, and
+    // the row is then skipped like any empty value.
+    ['Also uploaded as', otherUploadNames(part)],
     ['Kind', part.kind],
     ['Bodies', part.bodies],
     ['Registered', part.registered_at],
