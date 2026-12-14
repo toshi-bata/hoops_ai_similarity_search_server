@@ -112,5 +112,77 @@ class LegendRenderOrderTests(unittest.TestCase):
         self.assertEqual(self.order([], [1, 2])[0], [])
 
 
+def _tags(*rows):
+    """Tag-colouring groups from (label, count) pairs; 'Untagged' is the grey row."""
+    return [
+        {
+            "key": "untagged" if label == "Untagged" else f"tag:{label}",
+            "label": label,
+            "count": count,
+            "node_name": f"group_{i:04d}",
+        }
+        for i, (label, count) in enumerate(rows)
+    ]
+
+
+@unittest.skipIf(_node() is None, "Node is not installed")
+class LegendTagOrderTests(unittest.TestCase):
+    """legendTagOrder(groups, mode) -> [index into groups, ...]."""
+
+    def order(self, groups, mode):
+        """Run the real JS function; return (indices, groups afterwards)."""
+        url = _MODULE.resolve().as_uri()
+        driver = (
+            f"import {{ legendTagOrder }} from {json.dumps(url)};\n"
+            f"const groups = {json.dumps(groups)};\n"
+            f"const out = legendTagOrder(groups, {json.dumps(mode)});\n"
+            "process.stdout.write(JSON.stringify({ out, groups }));\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "driver.mjs"
+            path.write_text(driver, encoding="utf-8")
+            result = subprocess.run(
+                [_node(), str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        return (payload["out"], payload["groups"])
+
+    def test_count_sorts_by_the_drawn_count(self):
+        """The server ranks by tagged parts; multi-tag parts can leave a later
+        tag with more drawn points than an earlier one."""
+        groups = _tags(("Cluster gear", 12), ("Oldham coupling", 13), ("Nut", 5))
+        out, _after = self.order(groups, "count")
+        self.assertEqual(out, [1, 0, 2])
+
+    def test_count_ties_keep_the_server_order(self):
+        groups = _tags(("b", 4), ("a", 4), ("c", 9))
+        self.assertEqual(self.order(groups, "count")[0], [2, 0, 1])
+
+    def test_name_sorts_alphabetically_ignoring_case(self):
+        groups = _tags(("bolt", 9), ("Washer", 8), ("Axle", 7), ("nut", 6))
+        self.assertEqual(self.order(groups, "name")[0], [2, 0, 3, 1])
+
+    def test_untagged_is_last_in_both_orders(self):
+        groups = _tags(("Untagged", 500), ("zeta", 1), ("Alpha", 2))
+        self.assertEqual(self.order(groups, "count")[0], [2, 1, 0])
+        self.assertEqual(self.order(groups, "name")[0], [2, 1, 0])
+
+    def test_the_groups_array_is_not_touched(self):
+        groups = _tags(("b", 1), ("a", 2), ("Untagged", 3))
+        for mode in ("count", "name"):
+            with self.subTest(mode=mode):
+                out, after = self.order(groups, mode)
+                self.assertEqual(after, groups)
+                self.assertEqual(sorted(out), list(range(len(groups))))
+
+    def test_empty_legend(self):
+        self.assertEqual(self.order([], "name")[0], [])
+
+
 if __name__ == "__main__":
     unittest.main()

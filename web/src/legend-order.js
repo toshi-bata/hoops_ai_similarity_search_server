@@ -53,3 +53,38 @@ export function legendRenderOrder(groups, order) {
   }
   return out;
 }
+
+// The indices of a TAG colouring's `groups`, in the order the legend should
+// draw them. `mode` is 'count' or 'name'.
+//
+// 'count' sorts by `group.count`, the number of points drawn in that colour.
+// The server ranks tags by how many parts CARRY each tag, but a part with
+// several tags is drawn only in its most common tag's colour, so a tag's drawn
+// count can be lower than its rank implies and the rows would look out of
+// order. 'name' sorts by label, ignoring case.
+//
+// Ties keep the server's order. Rows that are not tags -- Untagged -- always go
+// last, in the order the server sent them. Like legendRenderOrder(), the
+// result is a permutation of `[0 .. groups.length - 1]` and `groups` is never
+// reordered.
+export function legendTagOrder(groups, mode) {
+  const items = Array.isArray(groups) ? groups : [];
+  const isTag = (group) =>
+    !!group && typeof group.key === 'string' && group.key.startsWith('tag:');
+  const tags = [];
+  const rest = [];
+  items.forEach((group, i) => (isTag(group) ? tags : rest).push(i));
+  const count = (i) => Number(items[i].count) || 0;
+  const name = (i) => String(items[i].label ?? '').toLowerCase();
+  tags.sort((a, b) => {
+    if (mode === 'name') {
+      const na = name(a);
+      const nb = name(b);
+      if (na !== nb) return na < nb ? -1 : 1;
+    } else if (count(a) !== count(b)) {
+      return count(b) - count(a);
+    }
+    return a - b;
+  });
+  return tags.concat(rest);
+}

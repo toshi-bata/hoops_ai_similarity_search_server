@@ -18,7 +18,7 @@
 
 import * as api from './api.js';
 import { showError } from './ui.js';
-import { legendRenderOrder } from './legend-order.js';
+import { legendRenderOrder, legendTagOrder } from './legend-order.js';
 import { splitFocusedCandidates } from './model-focus.js';
 import { clientId } from './client-id.js';
 import { openTagPopover } from './tag-picker.js';
@@ -541,6 +541,11 @@ export function createShapeMap({
   // The setting is deliberately not remembered across maps: it is a way of
   // looking at one legend, and the order itself has to be fetched for each.
   let legendOrderMode = 'size';
+  // How a TAG colouring's rows are ordered: 'count' (most points drawn in the
+  // tag's colour first) or 'name' (by tag name, ignoring case). Unlike the
+  // Similarity order this is a reading preference that needs nothing fetched
+  // per map, so it is kept across maps for the rest of the session.
+  let legendTagOrderMode = 'count';
   // legend signature -> the cluster id order the server returned for it. One
   // map, one order: the signature names the request the map was built from, so
   // an entry can only be reused for the legend it was computed from.
@@ -3742,11 +3747,50 @@ export function createShapeMap({
     if (treeClustering()) {
       if (colorBy === 'cluster') renderSearchSummary();
       else renderLegendSummary(groups);
+      renderLegendTagOrderControl(groups);
       return null;
     }
     renderLegendSummary(groups);
     renderLegendOrderControl(groups);
+    renderLegendTagOrderControl(groups);
     return null;
+  }
+
+  // The Order select for TAG colouring: Count (most points drawn in the tag's
+  // colour first) or Name (by tag name, ignoring case). Untagged stays last
+  // either way. Only the order the rows are built in changes; see
+  // legendTagOrder().
+  function renderLegendTagOrderControl(groups) {
+    if (!legendBodyEl || colorBy !== 'tag') return;
+    const tags = (groups || []).filter(
+      (group) => typeof group.key === 'string' && group.key.startsWith('tag:'),
+    );
+    // One row cannot be in the wrong order.
+    if (tags.length < 2) return;
+
+    const row = document.createElement('div');
+    row.className = 'map-legend-order';
+    const label = document.createElement('label');
+    label.textContent = 'Order:';
+    const select = document.createElement('select');
+    for (const [value, text] of [['count', 'Count'], ['name', 'Name']]) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      select.appendChild(option);
+    }
+    select.value = legendTagOrderMode;
+    select.title =
+      'Count lists the tags with the most parts on the map first. '
+      + 'Name lists them alphabetically. Untagged is always last.';
+    label.appendChild(select);
+    row.appendChild(label);
+    legendBodyEl.appendChild(row);
+
+    select.addEventListener('change', () => {
+      legendTagOrderMode = select.value === 'name' ? 'name' : 'count';
+      renderLegend(mapData && mapData.groups);
+    });
   }
 
   // The Order select: Size (the order the server built the groups in, which is
@@ -3755,7 +3799,8 @@ export function createShapeMap({
   //
   // Drawn for k-means cluster colouring only. Ward already draws its clusters
   // in the order of the tree they are a cut of, and a tag colouring's rows are
-  // tags rather than clusters, so neither has a second order to offer.
+  // tags rather than clusters, with their own Count / Name select (see
+  // renderLegendTagOrderControl).
   function renderLegendOrderControl(groups) {
     if (!legendBodyEl || clustering !== 'kmeans' || colorBy !== 'cluster') return;
     const clusters = (groups || []).filter(
@@ -4287,13 +4332,16 @@ export function createShapeMap({
       highlightRevealed({ scroll: false });
       return;
     }
-    for (const index of legendRenderOrder(
-      groups,
-      // The groups array is positional -- the viewer resolves a pick through
-      // groups[node].offset -- so it is never reordered. Only the order the
-      // rows are built in changes, and only when the user asked for it.
-      legendOrderMode === 'similarity' ? legendOrders.get(signature) : null,
-    )) {
+    // The groups array is positional -- the viewer resolves a pick through
+    // groups[node].offset -- so it is never reordered. Only the order the
+    // rows are built in changes.
+    const renderOrder = colorBy === 'tag'
+      ? legendTagOrder(groups, legendTagOrderMode)
+      : legendRenderOrder(
+        groups,
+        legendOrderMode === 'similarity' ? legendOrders.get(signature) : null,
+      );
+    for (const index of renderOrder) {
       const group = groups[index];
       const row = document.createElement('label');
       row.className = 'map-legend-row';
