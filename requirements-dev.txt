@@ -6,3 +6,5 @@ pytest
 httpx
 # mcp_server/tests load mcp_server/server.py, which imports the MCP SDK.
 mcp[cli]>=1.0.0,<2
+# The thumbnail_sheet tests compose images; they are skipped without Pillow.
+pillow>=10.1

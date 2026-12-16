@@ -8,7 +8,7 @@ Web アプリを操作しなくても、Claude Desktop から類似検索サー�
 埋め込み、インデックス検索、タグ、登録）を使えるようにする FastMCP サーバーです。
 類似検索サーバーが起動していなければ、この MCP サーバーが起動します。
 
-独自の軽い環境（`mcp` と `httpx` のみ）で動き、HTTP で類似検索サーバーと通信します。
+独自の軽い環境（`mcp`、`httpx`、サムネイル一覧用の `Pillow`）で動き、HTTP で類似検索サーバーと通信します。
 HOOPS AI は import せず、HOOPS AI の仮想環境には何も追加しません。
 
 ## セットアップ
@@ -67,6 +67,7 @@ uv sync
 | 検索 | `list_indexes`、`index_stats(index)`、`model_consistency(index)` | `GET /similarity/index/list`、`GET /similarity/index/{name}/stats`、`GET /similarity/index/{name}/model-consistency` |
 | | `search_similar(index, path または part_id, k, mode, min_score, untagged_only, kind, summary_only)` | `POST /similarity/index/{name}/search` または `/search-assembly`、`GET /client-config` |
 | | `list_parts(index, tag, filename, limit, offset, kind, tagged, include_paths)`、`get_part`、`get_part_thumbnail` | `GET /similarity/index/{name}/parts`、`.../parts/{id}/thumbnail` |
+| | `thumbnail_sheet(index, part_ids / tag / node / cluster / suggest_tag のどれか 1 つ, kind, limit, offset, columns, cell, untagged_only, k_max, clustering, n_clusters, outlier_threshold, status, thresholds)` | `GET .../parts`、`.../parts/{id}/thumbnail`、選び方に応じて `POST .../map/tree`、`POST .../map`、`GET .../tag-suggestions` |
 | タグ | `list_tags`、`parts_by_tag` | `GET .../tags`、`GET .../parts?tags=` |
 | | `set_part_tags`、`tag_parts`、`untag_parts` | `PUT .../parts/{id}/tags`、`POST` / `DELETE .../tags/{tag}/parts` |
 | クラスタ | `map_clusters(index, clustering, n_clusters, kind, outlier_threshold, cluster, limit, offset)` | `POST .../map?include_tags=true` |
@@ -76,7 +77,7 @@ uv sync
 | 一括タグ付け | `tag_tree_node(index, node, tag, kind, k_max, dry_run, return_ids)` | `POST .../map/tree`、`GET .../parts`、`POST .../tags/{tag}/parts` |
 | | `tag_cluster(index, cluster, tag, clustering, n_clusters, outlier_threshold, kind, min_sim, dry_run, return_ids)` | `POST .../map`、`GET .../parts`、`POST .../tags/{tag}/parts` |
 | | `adopt_suggestions(index, tag, status, max_parts, min_similarity, thresholds, kind, dry_run, return_ids)` | `GET .../tag-suggestions`、`GET .../parts`、`POST .../tags/{tag}/parts` |
-| | `tag_search_results(index, part_id, tag, k, min_score, kind, dry_run, return_ids)` | `POST .../search?tagged=false`、`GET /client-config`、`GET .../parts`、`POST .../tags/{tag}/parts` |
+| | `tag_search_results(index, part_id, tag, k, min_score, kind, dry_run, return_ids)` | `POST .../search`、`GET .../parts`、`GET /client-config`、`GET .../parts`、`POST .../tags/{tag}/parts` |
 | 登録 | `create_index(name)` | `POST /similarity/index/create` |
 | | `register_files(index, paths, folder, recursive, retry_timeouts)` | `POST /files/upload-from-path`、`POST .../jobs/add` |
 | | `job_status`、`job_report` | `GET .../jobs/{id}`、`GET .../jobs/{id}/report` |
@@ -84,7 +85,7 @@ uv sync
 取り消せない操作（タグの廃止、全タグの一括削除、インデックスやパーツの削除）は
 意図的に用意していません。Web アプリで行ってください。
 
-応答はほとんどが数 KB 以内です。`search_similar` で `k` を大きく（最大 500）したときだけ大きくなるので、`summary_only` や `min_score` を使ってください。一覧には上限、総件数、`has_more` が付きます。
+応答はほとんどが数 KB 以内です。`search_similar` で `k` を大きく（最大 500）したときと、`thumbnail_sheet` の画像だけは大きくなるので、`summary_only` や `min_score`、控えめな `limit` を使ってください。一覧には上限、総件数、`has_more` が付きます。
 1 回の呼び出しはおよそ 1 分以内に返ります。登録はジョブにして状態を確認する形で、
 `compare_parts` と `translation_stability` は `timeout` を受け取り、超えたときは
 途中までの結果に `timed_out` を付けて返します。
@@ -117,9 +118,22 @@ API の制約に関する注記:
   `return_ids=true` のときだけ、付けた ID を最大 100 件返します。`dry_run=true` は書き込まずに
   同じ要約を返すので、先に規模を確かめてください。実際の書き込みの前には一覧を読み直し、
   500 件ずつ送ります。取り消しは `untag_parts` で行います。
-- `search_similar` は `k` を 500 まで受け付け、`min_score`、`untagged_only`（`tagged=false`）、
+- `search_similar` は `k` を 500 まで受け付け、`min_score`、`untagged_only`、
   `kind`、`summary_only`（ヒット一覧の代わりに件数、スコアの最小・最大・中央値、タグ別件数）を
-  指定できます。各ヒットには `tags` が付きます。
+  指定できます。各ヒットには `tags` が付きます。`untagged_only` はサーバーの `tagged=false` を
+  使いません。この絞り込みは候補を最大 200 件しか取らない
+  （`index_registry._TAG_FILTER_OVERFETCH_MAX`）ため、200 件を超えるヒットが返らなかったからです。
+  MCP 側で絞り込みなしの順位を取り、キャッシュした一覧でタグ付きの部品を除き、タグなしの
+  ヒットが `k` 件になるまで候補数を広げます（最大で `k` + タグ付き部品の数、上限 5000）。
+  `tag_search_results` も同じ検索を使います。
+- `thumbnail_sheet` は、最大 100 件のサムネイルを番号付きの格子状の 1 枚の画像（PNG、大きいときは
+  JPEG）にまとめ、番号と part_id・ファイル名・最初のアップロードパス・タグの対応表（JSON）を
+  一緒に返します。部品は `part_ids`、`tag`、`node`（`map_tree` と同じ）、`cluster`（UI の番号。
+  `map_clusters` と同じ）、`suggest_tag`（`tag_suggestions` と同じ）のどれか 1 つで選びます。
+  番号はページをまたいで続きます（`offset` + 1 から）。灰色のマスはサムネイルがない部品です。
+  サムネイルは同時に 8 本ずつ取得し、直近の 400 件をメモリに保持します。タグを付け直す前に、
+  画像ではなく対応表で part_id を確かめてください。Pillow が必要なので、更新後に `uv sync` を
+  もう一度実行してください。
 - 応答は MCP のプロセス内にキャッシュします（一覧は約 5 分、マップ・ツリー・カタログは
   約 30 分、提案は約 5 分）。このサーバーからタグを変更すると、キャッシュ内のタグを更新し、
   そのインデックスの提案とカタログのキャッシュを捨てます。Web アプリやほかのクライアント

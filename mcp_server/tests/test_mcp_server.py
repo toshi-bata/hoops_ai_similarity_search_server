@@ -631,6 +631,9 @@ class FakeSim:
         self.suggest_calls = 0
         self.hits = []
         self.search_params = None
+        self.search_calls = []
+        self.thumbs = {}
+        self.thumb_calls = []
         self.profile = profile
 
     def __call__(self, request):
@@ -667,7 +670,16 @@ class FakeSim:
                 "thresholds": "per_tag", "summary": {}, "suggestions": self.suggestions})
         if path.endswith("/search"):
             self.search_params = dict(request.url.params)
-            return httpx.Response(200, json={"hits": self.hits, "count": len(self.hits)})
+            self.search_calls.append(self.search_params)
+            hits = self.hits[:int(self.search_params["top_k"])]
+            return httpx.Response(200, json={"hits": hits, "count": len(hits)})
+        if path.endswith("/thumbnail"):
+            pid = path.split("/parts/")[1].split("/")[0]
+            self.thumb_calls.append(pid)
+            if pid in self.thumbs:
+                return httpx.Response(200, content=self.thumbs[pid],
+                                      headers={"content-type": "image/png"})
+            return httpx.Response(404, json={"detail": "no thumbnail"})
         return httpx.Response(404, json={"detail": "unexpected " + path})
 
 
@@ -782,10 +794,13 @@ def test_search_similar_filters_summarises_and_adds_tags(srv):
     srv._transport = _transport(fake)
     out = srv.search_similar("idx", part_id="q", k=1000, min_score=0.5, kind="part",
                              untagged_only=True)
-    assert fake.search_params["top_k"] == "500"
-    assert fake.search_params["kind"] == "part" and fake.search_params["tagged"] == "false"
-    assert [h["part_id"] for h in out["hits"]] == ["a", "b"]
-    assert out["hits"][0]["tags"] == ["gear"] and out["hits"][1]["tags"] == []
+    # Tagged hits are dropped here, not by the server's capped tagged=false.
+    assert fake.search_params["top_k"] == "502"
+    assert fake.search_params["kind"] == "part" and "tagged" not in fake.search_params
+    assert [h["part_id"] for h in out["hits"]] == ["b"]
+    assert out["hits"][0]["tags"] == []
+    tagged = srv.search_similar("idx", part_id="q", k=10)
+    assert [h["tags"] for h in tagged["hits"]] == [["gear"], [], ["gear"]]
     summary = srv.search_similar("idx", part_id="q", summary_only=True)
     assert "hits" not in summary and summary["count"] == 3
     assert summary["score"] == {"min": 0.3, "max": 0.9, "median": 0.6}
@@ -799,7 +814,7 @@ def test_tag_search_results_uses_the_profile_threshold(srv):
                  {"id": "b", "score": 0.4}, {"id": "c", "score": 0.2}]
     srv._transport = _transport(fake)
     dry = srv.tag_search_results("idx", "q", "gear", dry_run=True)
-    assert fake.search_params["tagged"] == "false" and fake.search_params["kind"] == "part"
+    assert "tagged" not in fake.search_params and fake.search_params["kind"] == "part"
     assert fake.search_params["top_k"] == "200"
     assert dry["min_score"] == 0.31 and dry["requested"] == 2 and fake.posts == []
     assert dry["score"] == {"min": 0.4, "max": 0.8}
@@ -807,3 +822,175 @@ def test_tag_search_results_uses_the_profile_threshold(srv):
     assert fake.posts == [["a"]] and out["tagged"] == 1
     fake.profile = None
     assert "error" in srv.tag_search_results("idx", "q", "gear")
+
+# -- untagged search past the server's 200-candidate filter -------------------
+
+
+def test_untagged_search_widens_past_the_server_filter_cap(srv):
+    # 300 tagged parts rank above and among 600 untagged ones.
+    parts = [_part(f"t{i:03d}", ["nut"]) for i in range(300)]
+    parts += [_part(f"u{i:03d}") for i in range(600)]
+    fake = FakeSim(parts + [_part("q", ["nut"])], profile=V3_PROFILE)
+    ranked = [f"t{i:03d}" for i in range(200)]
+    for i in range(600):
+        ranked.append(f"u{i:03d}")
+        if i < 100:
+            ranked.append(f"t{200 + i:03d}")
+    fake.hits = [{"id": pid, "score": 0.99 - n * 0.0005} for n, pid in enumerate(ranked)]
+    srv._transport = _transport(fake)
+    out = srv.search_similar("idx", part_id="q", k=500, untagged_only=True)
+    assert out["count"] == 500
+    assert all(h["part_id"].startswith("u") for h in out["hits"])
+    assert [c["top_k"] for c in fake.search_calls] == ["801"]  # k + 301 tagged parts
+    assert all("tagged" not in c for c in fake.search_calls)
+    fake.search_calls.clear()
+    srv.search_similar("idx", part_id="q", k=450, untagged_only=True)
+    assert [c["top_k"] for c in fake.search_calls] == ["751"]
+    res = srv.tag_search_results("idx", "q", "nut", k=500, min_score=0.0, dry_run=True)
+    assert res["hits"] == 500 and res["tagged"] == 500
+
+
+def test_untagged_search_widens_the_shortlist_step_by_step(srv):
+    parts = [_part(f"t{i:03d}", ["nut"]) for i in range(1000)] + [_part("u1"), _part("u2")]
+    fake = FakeSim(parts)
+    fake.hits = [{"id": f"t{i:03d}", "score": 0.9} for i in range(1000)]
+    fake.hits += [{"id": "u1", "score": 0.5}, {"id": "u2", "score": 0.4}]
+    srv._transport = _transport(fake)
+    out = srv.search_similar("idx", part_id="q", k=10, untagged_only=True)
+    assert [h["part_id"] for h in out["hits"]] == ["u1", "u2"]
+    assert [c["top_k"] for c in fake.search_calls] == ["60", "120", "240", "480", "960", "1010"]
+
+
+def test_untagged_search_falls_back_to_the_server_filter_without_a_listing(srv):
+    seen = []
+
+    def handler(request):
+        if request.url.path == "/similarity/index/list":
+            return httpx.Response(200, json=[])
+        if request.url.path.endswith("/parts"):
+            return httpx.Response(500, json={"detail": "boom"})
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"hits": [{"id": "a", "score": 0.5}]})
+
+    srv._transport = _transport(handler)
+    out = srv.search_similar("idx", part_id="q", k=5, untagged_only=True)
+    assert out["count"] == 1 and seen[0]["tagged"] == "false" and seen[0]["top_k"] == "5"
+
+
+# -- thumbnail sheets ------------------------------------------------------------
+
+
+def _png(colour, size=(120, 80)):
+    from PIL import Image as PILImage
+    import io
+    buf = io.BytesIO()
+    PILImage.new("RGB", size, colour).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _sheet_parts():
+    parts = []
+    for i in range(7):
+        p = _part(f"p{i}", ["gear"] if i % 2 == 0 else [])
+        p["thumbnail_url"] = f"/thumb/p{i}"
+        p["paths"] = [f"gear/{i}.stp", f"other/{i}.stp"]
+        parts.append(p)
+    parts[3]["thumbnail_url"] = None
+    parts.append(_part("asm", ["gear"], kind="assembly"))
+    return parts
+
+
+def _open(image):
+    from PIL import Image as PILImage
+    import io
+    return PILImage.open(io.BytesIO(image.data))
+
+
+def test_thumbnail_sheet_grid_numbers_table_and_grey_cells(srv):
+    pytest.importorskip("PIL")
+    fake = FakeSim(_sheet_parts())
+    fake.thumbs = {f"p{i}": _png((220, 0, 0)) for i in range(7) if i != 5}  # p5: 404
+    srv._transport = _transport(fake)
+    image, table = srv.thumbnail_sheet("idx", part_ids=[f"p{i}" for i in range(7)],
+                                       columns=3, cell=96, limit=5)
+    assert table["format"] == "png" and table["total"] == 7 and table["has_more"]
+    assert [r["n"] for r in table["parts"]] == [1, 2, 3, 4, 5]
+    assert table["parts"][0] == {"n": 1, "part_id": "p0", "filename": "p0.stp",
+                                 "path": "gear/0.stp", "tags": ["gear"], "thumbnail": True}
+    assert table["parts"][3]["thumbnail"] is False  # no thumbnail_url: not even fetched
+    assert "p3" not in fake.thumb_calls
+    im = _open(image)
+    gap, cell = srv.SHEET_GAP, 96
+    assert im.size == (3 * cell + 4 * gap, 2 * cell + 3 * gap)
+
+    def centre(i):
+        return im.getpixel((gap + (i % 3) * (cell + gap) + cell // 2,
+                            gap + (i // 3) * (cell + gap) + cell // 2))
+
+    assert centre(0)[0] > 200 and centre(0)[1] < 30
+    assert centre(3) == (170, 170, 170)
+    assert im.getpixel((gap + 1, gap + 1)) == (0, 0, 0)  # number label
+    page2 = srv.thumbnail_sheet("idx", part_ids=[f"p{i}" for i in range(7)],
+                                columns=3, cell=96, limit=5, offset=5)
+    assert [r["n"] for r in page2[1]["parts"]] == [6, 7]
+    assert page2[1]["parts"][0]["thumbnail"] is False and not page2[1]["has_more"]
+    assert _open(page2[0]).size == (2 * cell + 3 * gap, cell + 2 * gap)
+    calls = len(fake.thumb_calls)
+    srv.thumbnail_sheet("idx", part_ids=["p0", "p1"], cell=96)
+    assert len(fake.thumb_calls) == calls  # cached
+    srv.SHEET_JPEG_ABOVE = 0
+    image, table = srv.thumbnail_sheet("idx", part_ids=["p0", "p1"], cell=96)
+    assert table["format"] == "jpeg" and _open(image).format == "JPEG"
+
+
+def test_thumbnail_sheet_answers_with_an_image_and_a_json_text(srv):
+    pytest.importorskip("PIL")
+    import asyncio
+    fake = FakeSim(_sheet_parts())
+    fake.thumbs = {"p0": _png((0, 0, 220))}
+    srv._transport = _transport(fake)
+    result = asyncio.run(srv.mcp.call_tool("thumbnail_sheet",
+                                           {"index": "idx", "part_ids": ["p0", "p1"]}))
+    content = result[0] if isinstance(result, tuple) else result
+    assert [c.type for c in content] == ["image", "text"]
+    assert content[0].mimeType == "image/png"
+    assert [r["part_id"] for r in json.loads(content[1].text)["parts"]] == ["p0", "p1"]
+
+
+def test_thumbnail_sheet_selections_and_filters(srv):
+    pytest.importorskip("PIL")
+    fake = FakeSim(_sheet_parts())
+    fake.map_points = [{"file_id": f"p{i}", "filename": f"p{i}.stp", "cluster": i % 2,
+                        "sim": 0.5 + i / 20, "tags": []} for i in range(7)]
+    fake.tree = _small_tree()
+    fake.tree["file_ids"] = ["p0", "p1", "p2", "p3"]
+    fake.suggestions = [_suggestion("p1", "gear", 0.81, "review"),
+                        _suggestion("p3", "gear", 0.95, "accept"),
+                        _suggestion("p5", "nut", 0.99, "accept")]
+    srv._transport = _transport(fake)
+
+    def ids(**kw):
+        out = srv.thumbnail_sheet("idx", cell=96, **kw)
+        table = out[1] if isinstance(out, list) else out
+        assert "error" not in table, table
+        return [r["part_id"] for r in table["parts"]], table
+
+    got, table = ids(tag="gear")
+    assert got == ["p0", "p2", "p4", "p6"] and table["skipped_kind"] == 1
+    assert ids(tag="gear", kind="any")[0] == ["p0", "p2", "p4", "p6", "asm"]
+    got, table = ids(cluster=1)
+    assert got == ["p6", "p4", "p2", "p0"] and table["parts"][0]["sim"] == 0.8
+    assert ids(cluster=2, untagged_only=True)[0] == ["p5", "p3", "p1"]
+    got, table = ids(node=1)
+    assert got == ["p0", "p1", "p2"] and table["selection"]["depth"] == 2
+    assert ids(suggest_tag="gear")[0] == ["p3", "p1"]
+    assert ids(suggest_tag="gear", status="accept")[0] == ["p3"]
+    got, table = ids(part_ids=["p1", "nope", "p1"])
+    assert got == ["p1"] and table["not_found"] == ["nope"]
+    empty = srv.thumbnail_sheet("idx", tag="gear", untagged_only=True)
+    assert empty["total"] == 0 and empty["parts"] == [] and empty["skipped_tagged"] == 4
+    assert "error" in srv.thumbnail_sheet("idx", tag="gear", node=1)
+    assert "error" in srv.thumbnail_sheet("idx")
+    assert "error" in srv.thumbnail_sheet("idx", part_ids=[f"x{i}" for i in range(101)])
+    assert "error" in srv.thumbnail_sheet("idx", cluster=0)
+    assert "error" in srv.thumbnail_sheet("idx", node=99)

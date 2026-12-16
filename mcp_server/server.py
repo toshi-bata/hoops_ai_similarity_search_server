@@ -1,6 +1,7 @@
 """MCP server that drives the HOOPS AI similarity search server.
 
-Runs in its own light environment (``mcp`` and ``httpx`` only) and talks to the
+Runs in its own light environment (``mcp``, ``httpx`` and ``Pillow`` for
+thumbnail sheets) and talks to the
 similarity server over HTTP. It never imports HOOPS AI. When the similarity
 server is not running it can start ``main.py`` itself (see ``ensure_server``).
 
@@ -9,6 +10,7 @@ Configuration comes from environment variables; see ``load_config``.
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
@@ -16,7 +18,9 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +38,8 @@ MAX_FILES_COMPARE = 20
 MAX_PAIRS = 100
 MAX_LIST = 100
 MAX_SEARCH_K = 500
+# Widest unfiltered shortlist an untagged-only search asks for.
+SEARCH_FETCH_MAX = 5000
 MAX_IDS_PER_CALL = 500
 MAX_REGISTER_FILES = 500
 MAX_VARIANTS = 19
@@ -601,15 +607,40 @@ def model_consistency(index: str) -> dict:
     }
 
 
+def _tagged_ids(index: str) -> Optional[set]:
+    """Ids of the parts carrying a tag, from the cached listing; None if unreadable."""
+    try:
+        return {pid for pid, it in _parts_index(index).items() if it.get("tags")}
+    except (SimError, AttributeError, KeyError, TypeError):
+        return None
+
+
 def _search_hits(index: str, fid: str, k: int, mode: str, kind: str,
                  untagged_only: bool) -> list:
     route = "search" if mode == "part" else "search-assembly"
-    params: dict = {"file_id": fid, "top_k": k}
+    params: dict = {"file_id": fid}
     if kind != "any":
         params["kind"] = kind
-    if untagged_only:
+    tagged = _tagged_ids(index) if untagged_only else None
+    if untagged_only and tagged is None:
         params["tagged"] = False
-    return api("POST", f"{_ix(index)}/{route}", params=params).get("hits", [])[:k]
+    if tagged is None:
+        params["top_k"] = k
+        return api("POST", f"{_ix(index)}/{route}", params=params).get("hits", [])[:k]
+    # The server's tag filter over-fetches at most 200 candidates
+    # (index_registry._TAG_FILTER_OVERFETCH_MAX), so tagged=false can never
+    # return more than 200 hits. Rank unfiltered instead and drop tagged parts
+    # here, widening the shortlist until k untagged hits are found, the ranking
+    # runs out, or every tagged part could have been skipped.
+    ceiling = min(k + len(tagged), SEARCH_FETCH_MAX)
+    fetch = min(max(2 * k, k + 50), ceiling)
+    while True:
+        params["top_k"] = fetch
+        hits = api("POST", f"{_ix(index)}/{route}", params=params).get("hits", [])
+        kept = [h for h in hits if h.get("id") not in tagged]
+        if len(kept) >= k or len(hits) < fetch or fetch >= ceiling:
+            return kept[:k]
+        fetch = min(fetch * 2, ceiling)
 
 
 def _known_tags(index: str) -> dict:
@@ -639,9 +670,11 @@ def search_similar(index: str, path: Optional[str] = None, part_id: Optional[str
     ``assembly_search_default`` is the usual "similar" line).
 
     ``k`` is at most 500. ``min_score`` drops hits scoring below it.
-    ``untagged_only`` keeps hits without any tag (filtered after ranking, so
-    fewer than ``k`` can come back). ``kind`` ("any", "part", "assembly")
-    filters hits in mode "part". Each hit carries its ``tags``.
+    ``untagged_only`` keeps hits without any tag: the ranking is read without
+    a filter and tagged parts are skipped here, so up to ``k`` untagged hits
+    come back even when many better-ranked parts are tagged (the server's own
+    tagged=false filter stops at 200 candidates). ``kind`` ("any", "part",
+    "assembly") filters hits in mode "part". Each hit carries its ``tags``.
     ``summary_only`` returns no hits, only ``count``, ``score`` (min, max,
     median) and ``tags`` (hits per tag) with ``untagged`` -- use it to size a
     neighbourhood before ``tag_search_results``.
@@ -1573,6 +1606,253 @@ def tag_search_results(index: str, part_id: str, tag: str, k: int = 200,
         return {"error": str(exc)}
     return {**out, "query": part_id, "min_score": round(float(min_score), 4),
             "hits": len(raw), "score": _score_range([h["score"] for h in hits])}
+
+
+# ---------------------------------------------------------------------------
+# Thumbnail sheets (read only)
+# ---------------------------------------------------------------------------
+
+SHEET_MAX = 100
+SHEET_WORKERS = 8
+SHEET_GAP = 2
+# A PNG sheet larger than this is sent as JPEG instead.
+SHEET_JPEG_ABOVE = 1_500_000
+THUMB_CACHE_ENTRIES = 400
+# (index, part_id) -> PNG bytes; thumbnails of a part id never change.
+_thumb_cache: dict = {}
+_thumb_lock = threading.Lock()
+
+
+def _thumb_bytes(index: str, part_id: str) -> Optional[bytes]:
+    key = (index, part_id)
+    with _thumb_lock:
+        data = _thumb_cache.get(key)
+    if data is not None:
+        return data
+    try:
+        data = _http("GET", f"{_ix(index)}/parts/{quote(part_id, safe='')}/thumbnail").content
+    except SimError:
+        return None
+    if not data:
+        return None
+    with _thumb_lock:
+        _thumb_cache[key] = data
+        while len(_thumb_cache) > THUMB_CACHE_ENTRIES:
+            _thumb_cache.pop(next(iter(_thumb_cache)))
+    return data
+
+
+def _sheet_font(size: int):
+    from PIL import ImageFont
+    try:
+        return ImageFont.load_default(size=size)
+    except (TypeError, OSError):  # Pillow < 10.1 or no FreeType
+        return ImageFont.load_default()
+
+
+def _compose_sheet(images: list, first: int, columns: int, cell: int) -> tuple:
+    """Lay *images* (PNG bytes or None) out in a grid numbered from *first*.
+
+    Returns (bytes, "png" or "jpeg"). A missing or unreadable thumbnail is a
+    grey cell; every cell gets its number in the top-left corner.
+    """
+    from PIL import Image as PILImage, ImageDraw
+    cols = max(1, min(columns, len(images)))
+    rows = math.ceil(len(images) / cols)
+    sheet = PILImage.new("RGB", (cols * cell + (cols + 1) * SHEET_GAP,
+                                 rows * cell + (rows + 1) * SHEET_GAP), (64, 64, 64))
+    draw = ImageDraw.Draw(sheet)
+    font = _sheet_font(max(11, cell // 9))
+    for i, data in enumerate(images):
+        x = SHEET_GAP + (i % cols) * (cell + SHEET_GAP)
+        y = SHEET_GAP + (i // cols) * (cell + SHEET_GAP)
+        tile = None
+        if data:
+            try:
+                with PILImage.open(io.BytesIO(data)) as src:
+                    im = src.convert("RGBA")
+                scale = min(cell / im.width, cell / im.height)
+                im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))),
+                               PILImage.LANCZOS)
+                tile = PILImage.new("RGB", (cell, cell), (255, 255, 255))
+                tile.paste(im, ((cell - im.width) // 2, (cell - im.height) // 2), im)
+            except (OSError, ValueError):
+                tile = None
+        if tile is None:
+            tile = PILImage.new("RGB", (cell, cell), (170, 170, 170))
+        sheet.paste(tile, (x, y))
+        label = str(first + i)
+        left, top, right, bottom = draw.textbbox((0, 0), label, font=font)
+        pad = 3
+        draw.rectangle([x, y, x + right - left + 2 * pad, y + bottom - top + 2 * pad],
+                       fill=(0, 0, 0))
+        draw.text((x + pad - left, y + pad - top), label, fill=(255, 255, 255), font=font)
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    if buf.tell() <= SHEET_JPEG_ABOVE:
+        return buf.getvalue(), "png"
+    buf = io.BytesIO()
+    sheet.save(buf, "JPEG", quality=85)
+    return buf.getvalue(), "jpeg"
+
+
+def _sheet_candidates(index: str, part_ids, tag, node, cluster, suggest_tag, kind: str,
+                      k_max: int, clustering: str, n_clusters: int,
+                      outlier_threshold: float, status, thresholds: str) -> tuple:
+    """(ordered part ids, {part_id: sim}, selection label) for thumbnail_sheet.
+
+    Raises ValueError for a bad selection and SimError for a failed call.
+    """
+    if part_ids:
+        ids = list(dict.fromkeys(p.strip() for p in part_ids if p and p.strip()))
+        if len(ids) > SHEET_MAX:
+            raise ValueError(f"part_ids takes at most {SHEET_MAX} ids.")
+        return ids, {}, {"part_ids": len(ids)}
+    if tag:
+        name = tag.strip()
+        ids = [pid for pid, it in _parts_index(index).items() if name in (it.get("tags") or [])]
+        return ids, {}, {"tag": name}
+    if node is not None:
+        t = _tree_data(index, kind, k_max, "ward")
+        if int(node) not in t["nodes"]:
+            raise ValueError(f"No node {node} in this tree.")
+        return ([t["file_ids"][i] for i in t["members"][int(node)]], {},
+                {"node": int(node), "depth": t["depth"].get(int(node)), "k_max": int(k_max)})
+    if cluster is not None:
+        if clustering not in ("kmeans", "ward", "average"):
+            raise ValueError("clustering must be 'kmeans', 'ward' or 'average'.")
+        c = int(cluster)
+        if c == 0 or c < -1:
+            raise ValueError("cluster is the UI number (1 or more), or -1 for Outliers.")
+        data = _map_data(index, clustering, n_clusters, kind, outlier_threshold)
+        api_c = -1 if c == -1 else c - 1
+        members = [p for p in data["points"] if p["cluster"] == api_c]
+        if not members:
+            raise ValueError(f"No cluster {cluster} on this map: clusters are numbered "
+                             f"1..{data['clusters']} as in the UI, and -1 is Outliers.")
+        members.sort(key=lambda p: -(p["sim"] if p["sim"] is not None else -2.0))
+        return ([p["file_id"] for p in members], {p["file_id"]: p["sim"] for p in members},
+                {"cluster": c, "clustering": clustering, "n_clusters": data["clusters"]})
+    name = suggest_tag.strip()
+    if status not in (None, "accept", "review"):
+        raise ValueError("status must be 'accept', 'review' or omitted.")
+    if thresholds not in ("global", "per_tag"):
+        raise ValueError("thresholds must be 'global' or 'per_tag'.")
+    listed = tag_suggestions(index, tag=name, thresholds=thresholds, kind=kind, limit=1)
+    if "error" in listed:
+        raise SimError(listed["error"])
+    hit = _suggest_cache.get((index, name, thresholds, kind, None, None))
+    rows = [s for s in (hit[1] if hit else {}).get("suggestions") or []
+            if name in (s.get("tags") or []) and (status is None or s.get("status") == status)]
+    rows.sort(key=lambda s: -(s.get("similarity") or 0.0))
+    return ([s.get("file_id") for s in rows],
+            {s.get("file_id"): s.get("similarity") for s in rows},
+            {"suggest_tag": name, "status": status})
+
+
+@mcp.tool()
+def thumbnail_sheet(index: str, part_ids: Optional[list[str]] = None,
+                    tag: Optional[str] = None, node: Optional[int] = None,
+                    cluster: Optional[int] = None, suggest_tag: Optional[str] = None,
+                    kind: str = "part", limit: int = 48, offset: int = 0,
+                    columns: int = 8, cell: int = 160, untagged_only: bool = False,
+                    k_max: int = 2048, clustering: str = "kmeans", n_clusters: int = 256,
+                    outlier_threshold: float = 0.0, status: Optional[str] = None,
+                    thresholds: str = "per_tag"):
+    """Many part thumbnails in one numbered image, to check tags by eye.
+
+    Choose the parts with exactly one of:
+      * ``part_ids`` -- up to 100 ids, in the order given;
+      * ``tag`` -- the parts carrying that tag;
+      * ``node`` -- a node of the Ward tree as map_tree shows it (``k_max``);
+      * ``cluster`` -- a Shape Map cluster as map_clusters shows it: the UI
+        number (1-based), or -1 for Outliers, with the same ``clustering``,
+        ``n_clusters`` and ``outlier_threshold``; most typical first;
+      * ``suggest_tag`` -- parts tag_suggestions proposes that tag for
+        (``status`` "accept" / "review" / omitted, ``thresholds``); most
+        similar first.
+    ``kind`` (default "part"; "assembly" or "any") and ``untagged_only`` narrow
+    the choice further.
+
+    The answer is an image (PNG, or JPEG when it would be large) and a JSON
+    table. Each cell carries its number in the top-left corner; ``parts`` maps
+    each number ``n`` to part_id, filename, ``path`` (first upload path),
+    ``tags`` and, for clusters and suggestions, ``sim``. A grey cell has no
+    thumbnail (``thumbnail`` is false). Numbers run on across pages: page with
+    ``limit`` (default 48, at most 100) and ``offset`` while ``has_more`` is
+    true; ``total`` counts the whole selection.
+
+    Always read the part_id from the table before calling untag_parts or
+    tag_parts; never guess it from the picture. ``columns`` (default 8) and
+    ``cell`` (pixels per cell, 96-256, default 160) set the layout: the more
+    cells in one sheet, the smaller each is and the less detail it shows
+    (spur vs helical gears, blind vs pipe flanges), so for close calls use a
+    smaller ``limit`` or a larger ``cell``. Nothing is written.
+    """
+    given = [part_ids, tag, node, cluster, suggest_tag]
+    if sum(1 for g in given if g not in (None, "", [])) != 1:
+        return {"error": "Give exactly one of part_ids, tag, node, cluster or suggest_tag."}
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    limit = max(1, min(int(limit), SHEET_MAX))
+    offset = max(0, int(offset))
+    columns = max(1, min(int(columns), 20))
+    cell = max(96, min(int(cell), 256))
+    try:
+        ids, sims, selection = _sheet_candidates(
+            index, part_ids, tag, node, cluster, suggest_tag, kind, k_max, clustering,
+            n_clusters, outlier_threshold, status, thresholds)
+        parts = _parts_index(index)
+    except (ValueError, SimError) as exc:
+        return {"error": str(exc)}
+    kept, not_found, skipped_kind, skipped_tagged = [], [], 0, 0
+    for pid in ids:
+        it = parts.get(pid)
+        if it is None:
+            not_found.append(pid)
+        elif kind != "any" and it.get("kind") != kind:
+            skipped_kind += 1
+        elif untagged_only and it.get("tags"):
+            skipped_tagged += 1
+        else:
+            kept.append(it)
+    window = kept[offset:offset + limit]
+    out: dict = {"index": index, "selection": selection, "kind": kind,
+                 "total": len(kept), "offset": offset,
+                 "has_more": offset + len(window) < len(kept),
+                 "skipped_kind": skipped_kind}
+    if untagged_only:
+        out["skipped_tagged"] = skipped_tagged
+    if not_found:
+        out["not_found"] = not_found[:MAX_LIST]
+    if not window:
+        out["parts"] = []
+        return out
+    try:
+        ensure_server()
+    except SimError as exc:
+        return {"error": str(exc)}
+
+    def fetch(it):
+        return _thumb_bytes(index, it["id"]) if it.get("thumbnail_url") else None
+
+    with ThreadPoolExecutor(max_workers=SHEET_WORKERS) as pool:
+        images = list(pool.map(fetch, window))
+    try:
+        data, fmt = _compose_sheet(images, offset + 1, columns, cell)
+    except ImportError:
+        return {"error": "Pillow is not installed in the MCP environment (uv sync)."}
+    rows = []
+    for n, (it, img) in enumerate(zip(window, images), start=offset + 1):
+        row = {"n": n, "part_id": it["id"], "filename": it.get("filename"),
+               "path": (it.get("paths") or [None])[0], "tags": list(it.get("tags") or []),
+               "thumbnail": img is not None}
+        if it["id"] in sims:
+            row["sim"] = _r(sims[it["id"]])
+        rows.append(row)
+    out.update({"columns": max(1, min(columns, len(window))), "cell": cell,
+                "format": fmt, "parts": rows})
+    return [Image(data=data, format=fmt), out]
 
 
 

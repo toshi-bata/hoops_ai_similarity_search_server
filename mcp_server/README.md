@@ -8,7 +8,8 @@ A FastMCP server that lets Claude Desktop use the similarity search server
 without the web app: compare parts, embed, search an index, tag and register.
 If the similarity server is not running, this MCP server starts it.
 
-It runs in its own light environment (`mcp` and `httpx` only) and talks to the
+It runs in its own light environment (`mcp`, `httpx`, and `Pillow` for
+thumbnail sheets) and talks to the
 similarity server over HTTP. It does not import HOOPS AI, and nothing is added
 to the HOOPS AI virtual environment.
 
@@ -69,6 +70,7 @@ machine, or with a server that can see the same paths.
 | Search | `list_indexes`, `index_stats(index)`, `model_consistency(index)` | `GET /similarity/index/list`, `GET /similarity/index/{name}/stats`, `GET /similarity/index/{name}/model-consistency` |
 | | `search_similar(index, path or part_id, k, mode, min_score, untagged_only, kind, summary_only)` | `POST /similarity/index/{name}/search` or `/search-assembly`, `GET /client-config` |
 | | `list_parts(index, tag, filename, limit, offset, kind, tagged, include_paths)`, `get_part`, `get_part_thumbnail` | `GET /similarity/index/{name}/parts`, `.../parts/{id}/thumbnail` |
+| | `thumbnail_sheet(index, part_ids or tag or node or cluster or suggest_tag, kind, limit, offset, columns, cell, untagged_only, k_max, clustering, n_clusters, outlier_threshold, status, thresholds)` | `GET .../parts`, `.../parts/{id}/thumbnail`, and `POST .../map/tree`, `POST .../map` or `GET .../tag-suggestions` for those selections |
 | Tags | `list_tags`, `parts_by_tag` | `GET .../tags`, `GET .../parts?tags=` |
 | | `set_part_tags`, `tag_parts`, `untag_parts` | `PUT .../parts/{id}/tags`, `POST` / `DELETE .../tags/{tag}/parts` |
 | Clusters | `map_clusters(index, clustering, n_clusters, kind, outlier_threshold, cluster, limit, offset)` | `POST .../map?include_tags=true` |
@@ -78,7 +80,7 @@ machine, or with a server that can see the same paths.
 | Bulk tagging | `tag_tree_node(index, node, tag, kind, k_max, dry_run, return_ids)` | `POST .../map/tree`, `GET .../parts`, `POST .../tags/{tag}/parts` |
 | | `tag_cluster(index, cluster, tag, clustering, n_clusters, outlier_threshold, kind, min_sim, dry_run, return_ids)` | `POST .../map`, `GET .../parts`, `POST .../tags/{tag}/parts` |
 | | `adopt_suggestions(index, tag, status, max_parts, min_similarity, thresholds, kind, dry_run, return_ids)` | `GET .../tag-suggestions`, `GET .../parts`, `POST .../tags/{tag}/parts` |
-| | `tag_search_results(index, part_id, tag, k, min_score, kind, dry_run, return_ids)` | `POST .../search?tagged=false`, `GET /client-config`, `GET .../parts`, `POST .../tags/{tag}/parts` |
+| | `tag_search_results(index, part_id, tag, k, min_score, kind, dry_run, return_ids)` | `POST .../search`, `GET .../parts`, `GET /client-config`, `GET .../parts`, `POST .../tags/{tag}/parts` |
 | Register | `create_index(name)` | `POST /similarity/index/create` |
 | | `register_files(index, paths, folder, recursive, retry_timeouts)` | `POST /files/upload-from-path`, `POST .../jobs/add` |
 | | `job_status`, `job_report` | `GET .../jobs/{id}`, `GET .../jobs/{id}/report` |
@@ -86,8 +88,9 @@ machine, or with a server that can see the same paths.
 Irreversible operations (deleting tags, clearing every tag, deleting an index
 or a part) are deliberately not offered; use the web app for them.
 
-Answers are kept small: most are a few KB, and only `search_similar` with a
-large `k` (up to 500) can be bigger, so use `summary_only` or `min_score` there.
+Answers are kept small: most are a few KB; only `search_similar` with a
+large `k` (up to 500) and the image of `thumbnail_sheet` are bigger, so use
+`summary_only` or `min_score`, and a modest sheet `limit`, there.
 Lists carry a limit, a total and a `has_more` flag. A call returns within about a minute: registration is a job
 you poll, and `compare_parts` and `translation_stability` take a `timeout` and
 return what they have, with `timed_out` set, when it passes.
@@ -124,9 +127,24 @@ Notes on what the API allows:
   and returns the same counts, so check the size first. A real run re-reads
   the listing before writing, then posts in batches of 500. Undo with
   `untag_parts`.
-- `search_similar` takes `k` up to 500, `min_score`, `untagged_only`
-  (`tagged=false`), `kind` and `summary_only` (count, score min/max/median
-  and hits per tag, no hits). Each hit carries its `tags`.
+- `search_similar` takes `k` up to 500, `min_score`, `untagged_only`, `kind`
+  and `summary_only` (count, score min/max/median and hits per tag, no hits).
+  Each hit carries its `tags`. `untagged_only` does not use the server's
+  `tagged=false`: that filter over-fetches at most 200 candidates
+  (`index_registry._TAG_FILTER_OVERFETCH_MAX`), so it never returned more than
+  200 hits. The MCP server ranks without a filter instead, drops tagged parts
+  using the cached listing, and widens the shortlist (up to `k` + the number
+  of tagged parts, at most 5000) until it has `k` untagged hits.
+  `tag_search_results` uses the same search.
+- `thumbnail_sheet` lays up to 100 thumbnails out in one numbered grid image
+  (PNG, or JPEG when large) and returns a JSON table next to it that maps each
+  number to part_id, filename, first upload path and tags. Choose the parts by
+  exactly one of `part_ids`, `tag`, `node` (as `map_tree`), `cluster` (UI
+  number, as `map_clusters`) or `suggest_tag` (as `tag_suggestions`). Numbers
+  continue across pages (`offset` + 1). A grey cell has no thumbnail.
+  Thumbnails are fetched 8 at a time and the last 400 are kept in memory.
+  Read part ids from the table, not from the picture, before tagging.
+  It needs Pillow: run `uv sync` again after updating.
 - Responses are cached in the MCP process (listing about 5 minutes, maps,
   trees and catalogues about 30 minutes, suggestions about 5 minutes). Tag
   edits made through this server update the cached tags, and drop the cached
