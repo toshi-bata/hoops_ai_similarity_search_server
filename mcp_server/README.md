@@ -68,9 +68,13 @@ machine, or with a server that can see the same paths.
 | | `translation_stability(path, shifts, rotations_deg, timeout)` | as `compare_parts` |
 | Search | `list_indexes`, `index_stats(index)`, `model_consistency(index)` | `GET /similarity/index/list`, `GET /similarity/index/{name}/stats`, `GET /similarity/index/{name}/model-consistency` |
 | | `search_similar(index, path or part_id, k, mode)` | `POST /similarity/index/{name}/search` or `/search-assembly`, `GET /client-config` |
-| | `list_parts`, `get_part`, `get_part_thumbnail` | `GET /similarity/index/{name}/parts`, `.../parts/{id}/thumbnail` |
+| | `list_parts(index, tag, filename, limit, offset, kind, tagged, include_paths)`, `get_part`, `get_part_thumbnail` | `GET /similarity/index/{name}/parts`, `.../parts/{id}/thumbnail` |
 | Tags | `list_tags`, `parts_by_tag` | `GET .../tags`, `GET .../parts?tags=` |
 | | `set_part_tags`, `tag_parts`, `untag_parts` | `PUT .../parts/{id}/tags`, `POST` / `DELETE .../tags/{tag}/parts` |
+| Clusters | `map_clusters(index, clustering, n_clusters, kind, outlier_threshold, cluster, limit, offset)` | `POST .../map?include_tags=true` |
+| | `map_tree(index, node, include_members, limit, offset, kind, k_max, part_id)` | `POST .../map/tree` |
+| | `map_catalogue(index, threshold, k_max, kind, family_kind, family, limit, offset)` | `POST .../map/catalogue` |
+| | `tag_suggestions(index, tag, thresholds, status, kind, accept, review, limit, offset)` | `GET .../tag-suggestions` |
 | Register | `create_index(name)` | `POST /similarity/index/create` |
 | | `register_files(index, paths, folder, recursive, retry_timeouts)` | `POST /files/upload-from-path`, `POST .../jobs/add` |
 | | `job_status`, `job_report` | `GET .../jobs/{id}`, `GET .../jobs/{id}/report` |
@@ -93,8 +97,23 @@ Notes on what the API allows:
   is left out when the server is older than it.
 - `embed_part` returns the model, dimension and body count. The embed endpoint
   has no oriented bounding box.
-- `get_part` and `list_parts(filename=...)` page through the listing, because
-  the API has no single-part lookup and no file-name filter.
+- `list_parts(filename=...)` pages through the listing, because the API has no
+  file-name filter. `get_part` reads the whole listing once (the API has no
+  single-part lookup) and keeps it for about five minutes; it returns `paths`.
+- `map_clusters`, `map_tree`, `map_catalogue` and `tag_suggestions` summarise
+  and page large results (at most 100 rows per call). `map_clusters` numbers
+  clusters as the web UI does (`cluster` = API value + 1, `-1` = Outliers) and
+  never returns coordinates. `map_tree` counts depth from the root as 1, like
+  the tree's `L1`, `L2` labels; with `part_id` it returns the chain of nodes
+  holding that part and how many members of each share its tags.
+  `tag_suggestions` fetches the full list once and filters by `status` and
+  pages here, since the endpoint has neither. Nothing is adopted: tag with
+  `tag_parts`.
+- Responses are cached in the MCP process (listing about 5 minutes, maps,
+  trees and catalogues about 30 minutes, suggestions about 5 minutes). Tag
+  edits made through this server update the cached tags, and drop the cached
+  suggestions and catalogues of that index. Edits made elsewhere (web app,
+  another client) show up when the listing expires.
 - `register_files` uploads each file by path (up to 500 per call) and then
   submits the job; call it again for the rest. The job retries files that timed
   out in a second pass (`retry_timeouts`, on by default; pass `false` for one

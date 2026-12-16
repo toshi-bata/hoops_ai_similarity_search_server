@@ -40,6 +40,14 @@ MAX_VARIANTS = 19
 DEFAULT_TIMEOUT = 50.0
 PAGE = 2000
 REPORT_CHARS = 6000
+# In-process caches. The parts listing is shared with other clients, so it
+# lives briefly; maps, trees and catalogues depend on the embeddings and live
+# longer. Tag edits made through this process patch or drop them at once.
+PARTS_TTL = 300.0
+MAP_TTL = 1800.0
+SUGGEST_TTL = 300.0
+CACHE_ENTRIES = 8
+SUGGEST_FETCH = 100000
 
 # Mirrors storage.CAD_ALLOWED_EXTENSIONS of the similarity server. It is only
 # used to pick CAD files out of a folder; the server remains the authority.
@@ -623,9 +631,75 @@ def search_similar(index: str, path: Optional[str] = None, part_id: Optional[str
     return _with_profile({"hits": hits, "count": len(hits)})
 
 
-def _part_row(it: dict) -> dict:
-    return {"part_id": it["id"], "filename": it.get("filename"), "kind": it.get("kind"),
-            "bodies": it.get("bodies"), "tags": it.get("tags") or []}
+def _part_row(it: dict, include_paths: bool = False) -> dict:
+    row = {"part_id": it["id"], "filename": it.get("filename"), "kind": it.get("kind"),
+           "bodies": it.get("bodies"), "tags": it.get("tags") or []}
+    if include_paths:
+        row["paths"] = it.get("paths") or []
+    return row
+
+
+# -- caches ------------------------------------------------------------------
+
+# index -> (stamp, {part_id: listing item with paths})
+_parts_cache: dict = {}
+# (index, *args) -> (stamp, compact response)
+_map_cache: dict = {}
+_tree_cache: dict = {}
+_catalogue_cache: dict = {}
+_suggest_cache: dict = {}
+
+
+def _cache_get(cache: dict, key, ttl: float):
+    hit = cache.get(key)
+    if hit is not None and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    cache.pop(key, None)
+    return None
+
+
+def _cache_put(cache: dict, key, value):
+    cache.pop(key, None)
+    cache[key] = (time.monotonic(), value)
+    while len(cache) > CACHE_ENTRIES:
+        cache.pop(next(iter(cache)))
+    return value
+
+
+def _parts_index(index: str, refresh: bool = False) -> dict:
+    """{part_id: listing item} of the whole index, cached for PARTS_TTL."""
+    if not refresh:
+        hit = _cache_get(_parts_cache, index, PARTS_TTL)
+        if hit is not None:
+            return hit
+    found, done = _scan_parts(index, lambda i: True, {"include_paths": True},
+                              time.monotonic() + DEFAULT_TIMEOUT)
+    if not done:
+        raise SimError(f"Listing index '{index}' did not finish in time; try again.")
+    return _cache_put(_parts_cache, index, {i["id"]: i for i in found})
+
+
+def _patch_tags(index: str, part_ids, op) -> None:
+    """Apply ``op(tags) -> tags`` to cached copies after a tag edit.
+
+    The parts listing and the map points carry tags and are patched in place.
+    Suggestions and catalogues are derived from the tags, so they are dropped.
+    """
+    ids = set(part_ids)
+    hit = _parts_cache.get(index)
+    if hit is not None:
+        for pid in ids:
+            item = hit[1].get(pid)
+            if item is not None:
+                item["tags"] = op(list(item.get("tags") or []))
+    for key, (_, data) in _map_cache.items():
+        if key[0] == index:
+            for p in data["points"]:
+                if p["file_id"] in ids:
+                    p["tags"] = op(list(p.get("tags") or []))
+    for cache in (_suggest_cache, _catalogue_cache):
+        for key in [k for k in cache if k[0] == index]:
+            del cache[key]
 
 
 def _scan_parts(index: str, match, extra: dict, deadline: float) -> tuple:
@@ -645,16 +719,31 @@ def _scan_parts(index: str, match, extra: dict, deadline: float) -> tuple:
 
 @mcp.tool()
 def list_parts(index: str, tag: Optional[str] = None, filename: Optional[str] = None,
-               limit: int = 50, offset: int = 0) -> dict:
-    """List registered parts, optionally filtered by tag and by file name text."""
+               limit: int = 50, offset: int = 0, kind: Optional[str] = None,
+               tagged: Optional[bool] = None, include_paths: bool = False) -> dict:
+    """List registered parts, optionally filtered by tag and by file name text.
+
+    ``kind`` ("part" or "assembly") and ``tagged`` (true = only tagged, false =
+    only untagged) filter on the server. ``include_paths`` adds each part's
+    upload paths (``paths``, e.g. "gear/136.stp"). Page with ``offset`` while
+    ``has_more`` is true; at most 100 rows per call.
+    """
     limit, offset = _limited(limit), max(0, int(offset))
-    extra = {"tags": tag} if tag else {}
+    if kind not in (None, "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or omitted."}
+    extra: dict = {"tags": tag} if tag else {}
+    if kind:
+        extra["kind"] = kind
+    if tagged is not None:
+        extra["tagged"] = bool(tagged)
+    if include_paths:
+        extra["include_paths"] = True
     try:
         if not filename:
             page = api("GET", f"{_ix(index)}/parts",
                        params={"offset": offset, "limit": limit, **extra})
             total = page.get("total", 0)
-            return {"parts": [_part_row(i) for i in page.get("items", [])],
+            return {"parts": [_part_row(i, include_paths) for i in page.get("items", [])],
                     "total": total, "offset": offset,
                     "has_more": offset + len(page.get("items", [])) < total}
         needle = filename.lower()
@@ -664,8 +753,8 @@ def list_parts(index: str, tag: Optional[str] = None, filename: Optional[str] = 
     except SimError as exc:
         return {"error": str(exc)}
     window = found[offset:offset + limit]
-    out = {"parts": [_part_row(i) for i in window], "total": len(found), "offset": offset,
-           "has_more": offset + len(window) < len(found)}
+    out = {"parts": [_part_row(i, include_paths) for i in window], "total": len(found),
+           "offset": offset, "has_more": offset + len(window) < len(found)}
     if not done:
         out["note"] = "Scan stopped at the time limit; the total is a lower bound."
     return out
@@ -673,20 +762,25 @@ def list_parts(index: str, tag: Optional[str] = None, filename: Optional[str] = 
 
 @mcp.tool()
 def get_part(index: str, part_id: str) -> dict:
-    """Metadata of one part: file name, kind, body count, tags and so on.
+    """Metadata of one part: file name, kind, body count, tags, upload paths and so on.
 
-    The API has no single-part lookup, so this pages through the listing. The
-    oriented bounding box is not exposed by the listing.
+    The API has no single-part lookup, so the first call reads the whole
+    listing of the index and keeps it for about five minutes; later calls
+    answer from it. Tag edits made through this MCP server update it at once.
+    The oriented bounding box is not exposed by the listing.
     """
     try:
-        found, _ = _scan_parts(index, lambda i: i["id"] == part_id, {},
-                               time.monotonic() + DEFAULT_TIMEOUT)
+        hit = _parts_cache.get(index)
+        was_cached = hit is not None and time.monotonic() - hit[0] < PARTS_TTL
+        it = _parts_index(index).get(part_id)
+        if it is None and was_cached:
+            # Possibly registered since the cached listing was read.
+            it = _parts_index(index, refresh=True).get(part_id)
     except SimError as exc:
         return {"error": str(exc)}
-    if not found:
-        return {"error": f"Part {part_id} not found in index '{index}' (or scan timed out)."}
-    it = found[0]
-    return {**_part_row(it), "registered_at": it.get("registered_at"),
+    if it is None:
+        return {"error": f"Part {part_id} not found in index '{index}'."}
+    return {**_part_row(it, True), "registered_at": it.get("registered_at"),
             "has_thumbnail": bool(it.get("thumbnail_url"))}
 
 
@@ -731,10 +825,14 @@ def parts_by_tag(index: str, tag: str, limit: int = 50, offset: int = 0) -> dict
 def set_part_tags(index: str, part_id: str, tags: list[str]) -> dict:
     """Replace the whole tag set of one part."""
     try:
-        return api("PUT", f"{_ix(index)}/parts/{quote(part_id, safe='')}/tags",
-                   json={"tags": tags})
+        out = api("PUT", f"{_ix(index)}/parts/{quote(part_id, safe='')}/tags",
+                  json={"tags": tags})
     except SimError as exc:
         return {"error": str(exc)}
+    if isinstance(out, dict) and isinstance(out.get("tags"), list):
+        saved = list(out["tags"])
+        _patch_tags(index, [out.get("part_id") or part_id], lambda _: list(saved))
+    return out
 
 
 def _bulk(method: str, index: str, tag: str, part_ids: list[str]) -> dict:
@@ -742,10 +840,19 @@ def _bulk(method: str, index: str, tag: str, part_ids: list[str]) -> dict:
     if not ids:
         return {"error": "No part_ids given."}
     try:
-        return api(method, f"{_ix(index)}/tags/{quote(tag, safe='')}/parts",
-                   json={"part_ids": ids})
+        out = api(method, f"{_ix(index)}/tags/{quote(tag, safe='')}/parts",
+                  json={"part_ids": ids})
     except SimError as exc:
         return {"error": str(exc)}
+    if isinstance(out, dict):
+        name = out.get("tag") or tag.strip()
+        skipped = {s.get("part_id") for s in out.get("skipped") or [] if isinstance(s, dict)}
+        if method == "POST":
+            op = lambda t: t if name in t else t + [name]  # noqa: E731
+        else:
+            op = lambda t: [x for x in t if x != name]  # noqa: E731
+        _patch_tags(index, [i for i in ids if i not in skipped], op)
+    return out
 
 
 @mcp.tool()
@@ -758,6 +865,406 @@ def tag_parts(index: str, tag: str, part_ids: list[str]) -> dict:
 def untag_parts(index: str, tag: str, part_ids: list[str]) -> dict:
     """Remove one tag from several parts."""
     return _bulk("DELETE", index, tag, part_ids)
+
+
+# ---------------------------------------------------------------------------
+# Clusters, tree, catalogue and tag suggestions (read only)
+# ---------------------------------------------------------------------------
+
+
+def _r(value, digits: int = 4):
+    return None if value is None else round(float(value), digits)
+
+
+def _tag_counts(tag_lists) -> tuple:
+    """([{tag, count}] most first, untagged count); a part counts once per tag."""
+    counts: dict = {}
+    untagged = 0
+    for tags in tag_lists:
+        if not tags:
+            untagged += 1
+            continue
+        for t in set(tags):
+            counts[t] = counts.get(t, 0) + 1
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    return [{"tag": t, "count": n} for t, n in ordered], untagged
+
+
+def _page(rows: list, limit: int, offset: int) -> tuple:
+    limit, offset = _limited(limit), max(0, int(offset))
+    window = rows[offset:offset + limit]
+    return ({"total": len(rows), "offset": offset,
+             "has_more": offset + len(window) < len(rows)}, window)
+
+
+def _map_data(index: str, clustering: str, n_clusters: int, kind: str,
+              outlier_threshold: float) -> dict:
+    key = (index, clustering, int(n_clusters), kind, round(float(outlier_threshold), 4))
+    hit = _cache_get(_map_cache, key, MAP_TTL)
+    if hit is not None:
+        return hit
+    d = api("POST", f"{_ix(index)}/map", params={
+        "n_clusters": key[2], "kind": kind, "clustering": clustering,
+        "outlier_threshold": key[4], "include_tags": True, "color_by": "cluster"})
+    # Coordinates are dropped: the tools never return them.
+    points = [{"file_id": p["file_id"], "filename": p.get("filename"),
+               "cluster": int(p.get("cluster", -1)), "sim": p.get("sim"),
+               "tags": list(p.get("tags") or [])} for p in d.get("points") or []]
+    groups = {}
+    for g in d.get("groups") or []:
+        k = str(g.get("key") or "")
+        if k.startswith("cluster:"):
+            try:
+                groups[int(k.split(":", 1)[1])] = {"cohesion": g.get("cohesion"),
+                                                   "centre": g.get("centre_file_id")}
+            except ValueError:
+                continue
+    return _cache_put(_map_cache, key, {"points": points, "groups": groups,
+                                        "clusters": d.get("clusters")})
+
+
+def _cluster_summary(c: int, members: list, data: dict, names: dict) -> dict:
+    tags, untagged = _tag_counts(p["tags"] for p in members)
+    g = data["groups"].get(c, {})
+    centre = g.get("centre")
+    return {"cluster": c + 1 if c >= 0 else -1, "api_cluster": c, "count": len(members),
+            "cohesion": _r(g.get("cohesion")),
+            "centre": {"part_id": centre, "filename": names.get(centre)} if centre else None,
+            "top_tags": tags[:3], "untagged": untagged}
+
+
+@mcp.tool()
+def map_clusters(index: str, clustering: str = "kmeans", n_clusters: int = 256,
+                 kind: str = "part", outlier_threshold: float = 0.0,
+                 cluster: Optional[int] = None, limit: int = 100, offset: int = 0) -> dict:
+    """Clusters of the Shape Map (K-means or Ward) with their tag make-up.
+
+    Without ``cluster``: one row per cluster, largest first. ``cluster`` is the
+    number the web UI shows ("Cluster 12"); ``api_cluster`` is the API value,
+    always ``cluster - 1``. Each row has count, cohesion, the centre part
+    (part_id, filename), the three most frequent tags and the untagged count.
+    ``outliers`` is the size of the Outliers group when ``outlier_threshold``
+    (0 = off) split one off.
+
+    With ``cluster`` (the UI number, or -1 for Outliers): its members, most
+    typical first (``sim`` = cosine to the cluster centroid; 1.0 for Outliers).
+
+    Both lists page with ``limit`` (at most 100) and ``offset`` while
+    ``has_more`` is true. Same arguments give the same clusters: the answer is
+    cached here, and tag edits made through this server are reflected at once.
+    ``kind`` is "part" (default), "assembly" or "any"; ``n_clusters`` is at
+    most 1024. The first map of an index can take a while; if the call times
+    out, call again (the server keeps computing and caches it).
+    """
+    if clustering not in ("kmeans", "ward", "average"):
+        return {"error": "clustering must be 'kmeans', 'ward' or 'average'."}
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    try:
+        data = _map_data(index, clustering, n_clusters, kind, outlier_threshold)
+    except SimError as exc:
+        return {"error": str(exc)}
+    by_c: dict = {}
+    for p in data["points"]:
+        by_c.setdefault(p["cluster"], []).append(p)
+    names = {p["file_id"]: p["filename"] for p in data["points"]}
+    head = {"index": index, "clustering": clustering, "n_clusters": data["clusters"],
+            "kind": kind, "parts": len(data["points"])}
+    if cluster is None:
+        rows = [_cluster_summary(c, m, data, names) for c, m in by_c.items() if c >= 0]
+        rows.sort(key=lambda r: (-r["count"], r["api_cluster"]))
+        page, window = _page(rows, limit, offset)
+        out = {**head, "clusters": window, **page}
+        if by_c.get(-1):
+            out["outliers"] = len(by_c[-1])
+        return out
+    c = -1 if int(cluster) == -1 else int(cluster) - 1
+    members = by_c.get(c) if int(cluster) == -1 or int(cluster) >= 1 else None
+    if not members:
+        return {"error": f"No cluster {cluster} on this map: clusters are numbered "
+                         f"1..{data['clusters']} as in the UI, and -1 is Outliers."}
+    ordered = sorted(members, key=lambda p: -(p["sim"] if p["sim"] is not None else -2.0))
+    page, window = _page(ordered, limit, offset)
+    return {**head, "cluster": _cluster_summary(c, members, data, names),
+            "members": [{"part_id": p["file_id"], "filename": p["filename"],
+                         "sim": _r(p["sim"]), "tags": list(p["tags"])} for p in window],
+            **page}
+
+
+def _tree_data(index: str, kind: str, k_max: int, clustering: str) -> dict:
+    key = (index, kind, int(k_max), clustering)
+    hit = _cache_get(_tree_cache, key, MAP_TTL)
+    if hit is not None:
+        return hit
+    d = api("POST", f"{_ix(index)}/map/tree",
+            params={"kind": kind, "k_max": key[2], "clustering": clustering})
+    nodes = {int(n["id"]): n for n in d.get("nodes") or []}
+    children: dict = {}
+    root = None
+    for nid, n in nodes.items():
+        parent = int(n.get("parent", -1))
+        if parent == -1:
+            root = nid
+        elif parent in nodes:
+            children.setdefault(parent, []).append(nid)
+    if root is None:
+        raise SimError(f"The tree of index '{index}' has no root.")
+    for kids in children.values():
+        kids.sort(key=lambda k: (-int(nodes[k].get("count") or 0), k))
+    # Depth as the web UI labels it: the root is L1.
+    depth, stack = {root: 1}, [root]
+    while stack:
+        nid = stack.pop()
+        for kid in children.get(nid, []):
+            depth[kid] = depth[nid] + 1
+            stack.append(kid)
+    # A node holds every file whose deepest node lies under it.
+    leaf = [int(x) for x in d.get("leaf") or []]
+    members: dict = {nid: [] for nid in nodes}
+    for i, nid in enumerate(leaf):
+        steps = 0
+        while nid in members and steps <= len(nodes):
+            members[nid].append(i)
+            nid = int(nodes[nid].get("parent", -1))
+            steps += 1
+    file_ids = list(d.get("file_ids") or [])
+    return _cache_put(_tree_cache, key, {
+        "nodes": nodes, "children": children, "root": root, "depth": depth,
+        "members": members, "leaf": leaf, "file_ids": file_ids,
+        "pos": {f: i for i, f in enumerate(file_ids)},
+        "k_max": d.get("k_max"), "count": d.get("count")})
+
+
+@mcp.tool()
+def map_tree(index: str, node: Optional[int] = None, include_members: bool = False,
+             limit: int = 100, offset: int = 0, kind: str = "part", k_max: int = 2048,
+             part_id: Optional[str] = None, clustering: str = "ward") -> dict:
+    """Browse the Ward tree of an index one node at a time.
+
+    Without ``node`` the root is shown. ``node`` gives its id, ``depth`` (the
+    root is 1, the same as the "L1", "L2" ... labels of the web UI's tree),
+    count, cohesion, centre part, ``parent`` (null at the root), its children
+    (largest first, at most 100; ``children_total`` counts them all) with their
+    three most frequent tags, and the node's own tag counts (top 10,
+    ``tags_total`` distinct tags, ``untagged``). Pass a child's id as ``node``
+    to go down, ``parent`` to go up.
+
+    ``include_members`` adds the node's parts (part_id, filename, tags), paged
+    with ``limit`` (at most 100) and ``offset`` while ``has_more`` is true.
+
+    ``part_id`` instead returns the chain of nodes holding that part, from the
+    root down to the deepest one, each with ``same_tag`` = how many of the
+    node's members share at least one of the part's tags (null when the part
+    is untagged). Read it to choose how deep a node to tag from: ``same_tag``
+    close to ``count`` means the node is still one family.
+
+    The tree is cached here. Tags and file names come from the parts listing
+    (cached for about five minutes; tag edits made through this server are
+    reflected at once).
+    """
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    if clustering not in ("ward", "average"):
+        return {"error": "clustering must be 'ward' or 'average'."}
+    try:
+        t = _tree_data(index, kind, k_max, clustering)
+        parts = _parts_index(index)
+    except SimError as exc:
+        return {"error": str(exc)}
+    nodes, fids = t["nodes"], t["file_ids"]
+
+    def tags_at(i: int) -> list:
+        it = parts.get(fids[i])
+        return list(it.get("tags") or []) if it else []
+
+    def name_of(fid):
+        it = parts.get(fid)
+        return it.get("filename") if it else None
+
+    def centre(n: dict):
+        fid = n.get("centre")
+        return {"part_id": fid, "filename": n.get("filename") or name_of(fid)} if fid else None
+
+    head = {"index": index, "parts": t["count"], "k_max": t["k_max"]}
+    if part_id:
+        i = t["pos"].get(part_id)
+        if i is None:
+            return {"error": f"Part {part_id} is not in this tree (kind={kind})."}
+        mine = set(tags_at(i))
+        chain, nid = [], t["leaf"][i] if i < len(t["leaf"]) else None
+        while nid in nodes and len(chain) <= len(nodes):
+            n = nodes[nid]
+            same = (sum(1 for j in t["members"][nid] if mine & set(tags_at(j)))
+                    if mine else None)
+            chain.append({"id": nid, "depth": t["depth"].get(nid), "count": n.get("count"),
+                          "cohesion": _r(n.get("cohesion")), "same_tag": same})
+            nid = int(n.get("parent", -1))
+        chain.reverse()
+        return {**head, "part": {"part_id": part_id, "filename": name_of(part_id),
+                                 "tags": sorted(mine)}, "path": chain}
+
+    nid = t["root"] if node is None else int(node)
+    if nid not in nodes:
+        return {"error": f"No node {node} in this tree."}
+    n = nodes[nid]
+    tag_rows, untagged = _tag_counts(tags_at(i) for i in t["members"][nid])
+    kids = t["children"].get(nid, [])
+    child_rows = []
+    for k in kids[:MAX_LIST]:
+        kn = nodes[k]
+        kt, ku = _tag_counts(tags_at(i) for i in t["members"][k])
+        child_rows.append({"id": k, "depth": t["depth"].get(k), "count": kn.get("count"),
+                           "cohesion": _r(kn.get("cohesion")),
+                           "centre_filename": (centre(kn) or {}).get("filename"),
+                           "top_tags": kt[:3], "untagged": ku})
+    parent = int(n.get("parent", -1))
+    out = {**head,
+           "node": {"id": nid, "depth": t["depth"].get(nid), "count": n.get("count"),
+                    "cohesion": _r(n.get("cohesion")), "height": _r(n.get("height")),
+                    "centre": centre(n), "parent": None if parent == -1 else parent},
+           "children": child_rows, "children_total": len(kids),
+           "tags": tag_rows[:10], "tags_total": len(tag_rows), "untagged": untagged}
+    if include_members:
+        page, window = _page(t["members"][nid], limit, offset)
+        out["members"] = [{"part_id": fids[i], "filename": name_of(fids[i]),
+                           "tags": tags_at(i)} for i in window]
+        out.update(page)
+    return out
+
+
+@mcp.tool()
+def map_catalogue(index: str, threshold: Optional[float] = None, k_max: int = 2048,
+                  kind: str = "part", min_parts: int = 1, min_reached_parts: int = 5,
+                  family_kind: Optional[str] = None, family: Optional[int] = None,
+                  limit: int = 100, offset: int = 0, clustering: str = "ward") -> dict:
+    """Families of an index: the Ward tree cut wherever cohesion reaches ``threshold``.
+
+    Without ``family``: one row per family, largest first, with id, ``kind``
+    ("confident": cohesive over at least ``min_reached_parts`` members;
+    "small": cohesive but fewer; "mixed": never cohesive), count, cohesion,
+    height, centre part, ``tagged_parts`` and up to three of its tags.
+    ``family_kind`` keeps one kind only. ``threshold`` defaults to the score
+    profile's; ``stats`` summarises the whole cut.
+
+    With ``family`` (an id from the list): its members (part_id, filename,
+    tags). Both lists page with ``limit`` (at most 100) and ``offset`` while
+    ``has_more`` is true. Family ids are node ids of the same tree as
+    ``map_tree`` with the same ``k_max``.
+    """
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    if family_kind not in (None, "confident", "small", "mixed"):
+        return {"error": "family_kind must be 'confident', 'small', 'mixed' or omitted."}
+    key = (index, None if threshold is None else round(float(threshold), 4), int(k_max),
+           kind, int(min_parts), int(min_reached_parts), clustering)
+    try:
+        data = _cache_get(_catalogue_cache, key, MAP_TTL)
+        if data is None:
+            params = {"k_max": key[2], "kind": kind, "min_parts": key[4],
+                      "min_reached_parts": key[5], "clustering": clustering}
+            if threshold is not None:
+                params["threshold"] = key[1]
+            d = api("POST", f"{_ix(index)}/map/catalogue", params=params)
+            groups = sorted(d.get("groups") or [],
+                            key=lambda g: (-int(g.get("count") or 0), int(g.get("id", 0))))
+            data = _cache_put(_catalogue_cache, key, {
+                "threshold": d.get("threshold"), "total_parts": d.get("total_parts"),
+                "omitted_by_min_parts": d.get("omitted_by_min_parts"),
+                "stats": d.get("stats"), "groups": groups})
+        parts = _parts_index(index) if family is not None else {}
+    except SimError as exc:
+        return {"error": str(exc)}
+    head = {"index": index, "threshold": data["threshold"], "k_max": int(k_max),
+            "total_parts": data["total_parts"],
+            "omitted_by_min_parts": data["omitted_by_min_parts"]}
+    if family is not None:
+        g = next((g for g in data["groups"] if int(g.get("id", -1)) == int(family)), None)
+        if g is None:
+            return {"error": f"No family {family} in this catalogue."}
+        page, window = _page(list(g.get("file_ids") or []), limit, offset)
+        rows = []
+        for fid in window:
+            it = parts.get(fid) or {}
+            rows.append({"part_id": fid, "filename": it.get("filename"),
+                         "tags": list(it.get("tags") or [])})
+        return {**head, "family": {"id": g.get("id"), "kind": g.get("kind"),
+                                   "count": g.get("count"), "cohesion": _r(g.get("cohesion"))},
+                "members": rows, **page}
+    groups = [g for g in data["groups"] if family_kind is None or g.get("kind") == family_kind]
+    page, window = _page(groups, limit, offset)
+    rows = [{"id": g.get("id"), "kind": g.get("kind"), "count": g.get("count"),
+             "cohesion": _r(g.get("cohesion")), "height": _r(g.get("height")),
+             "reached": g.get("reached"),
+             "centre": ({"part_id": g.get("centre_file_id"),
+                         "filename": g.get("centre_filename")}
+                        if g.get("centre_file_id") else None),
+             "tagged_parts": g.get("tagged_parts"), "tags": list(g.get("tags") or [])[:3]}
+            for g in window]
+    return {**head, "stats": data["stats"], "families": rows, **page}
+
+
+@mcp.tool()
+def tag_suggestions(index: str, tag: Optional[str] = None, thresholds: str = "per_tag",
+                    status: Optional[str] = None, kind: str = "part",
+                    accept: Optional[float] = None, review: Optional[float] = None,
+                    limit: int = 100, offset: int = 0) -> dict:
+    """Tags suggested for untagged parts: the tags of each one's most similar tagged part.
+
+    Each row: part_id, filename (upload path when known), the ``tags`` adopting
+    it would assign, ``similarity``, ``status`` ("accept" = at or above the
+    accept threshold, "review" = between review and accept), the ``source``
+    part it came from (part_id, filename), and with thresholds="per_tag" the
+    ``accept_threshold`` / ``review_threshold`` it was judged by and
+    ``tag_rank`` (share of the tag's own members whose nearest member is less
+    similar than this row). Highest similarity first.
+
+    ``tag`` keeps the suggestions of that tag (exact name); ``status`` keeps
+    "accept" or "review" rows. ``accept`` / ``review`` override the thresholds
+    (with per_tag they apply only to tags with fewer than 5 members). Page with
+    ``limit`` (at most 100) and ``offset`` while ``has_more`` is true; the full
+    list is fetched once and cached here, and dropped when tags are edited
+    through this server.
+
+    ``summary`` counts the whole index. ``summary.by_tag`` (members, thresholds,
+    median) is given for ``tag`` only, or without ``tag`` for the tags on the
+    returned page. Nothing is written: adopt a suggestion with ``tag_parts``.
+    """
+    if thresholds not in ("global", "per_tag"):
+        return {"error": "thresholds must be 'global' or 'per_tag'."}
+    if status not in (None, "accept", "review"):
+        return {"error": "status must be 'accept', 'review' or omitted."}
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    key = (index, tag, thresholds, kind,
+           None if accept is None else float(accept), None if review is None else float(review))
+    try:
+        d = _cache_get(_suggest_cache, key, SUGGEST_TTL)
+        if d is None:
+            params: dict = {"thresholds": thresholds, "kind": kind, "limit": SUGGEST_FETCH}
+            for name, value in (("tag", tag), ("accept", key[4]), ("review", key[5])):
+                if value is not None:
+                    params[name] = value
+            d = _cache_put(_suggest_cache, key,
+                           api("GET", f"{_ix(index)}/tag-suggestions", params=params))
+    except SimError as exc:
+        return {"error": str(exc)}
+    rows = [s for s in d.get("suggestions") or [] if status is None or s.get("status") == status]
+    page, window = _page(rows, limit, offset)
+    out_rows = [{"part_id": s.get("file_id"), "filename": s.get("name"),
+                 "tags": list(s.get("tags") or []), "similarity": _r(s.get("similarity")),
+                 "status": s.get("status"),
+                 "source": {"part_id": s.get("source_file_id"),
+                            "filename": s.get("source_name")},
+                 "accept_threshold": _r(s.get("accept_threshold")),
+                 "review_threshold": _r(s.get("review_threshold")),
+                 "tag_rank": _r(s.get("tag_rank"))} for s in window]
+    summary = dict(d.get("summary") or {})
+    by_tag = summary.pop("by_tag", None) or []
+    wanted = {tag} if tag else {t for r in out_rows for t in r["tags"]}
+    summary["by_tag"] = [b for b in by_tag if b.get("tag") in wanted]
+    return {"index": index, "profile": d.get("profile"), "thresholds": d.get("thresholds"),
+            "accept": d.get("accept"), "review": d.get("review"), "kind": d.get("kind"),
+            "tag": tag, "summary": summary, "suggestions": out_rows, **page}
 
 
 # ---------------------------------------------------------------------------

@@ -66,9 +66,13 @@ uv sync
 | | `translation_stability(path, shifts, rotations_deg, timeout)` | `compare_parts` と同じ |
 | 検索 | `list_indexes`、`index_stats(index)`、`model_consistency(index)` | `GET /similarity/index/list`、`GET /similarity/index/{name}/stats`、`GET /similarity/index/{name}/model-consistency` |
 | | `search_similar(index, path または part_id, k, mode)` | `POST /similarity/index/{name}/search` または `/search-assembly`、`GET /client-config` |
-| | `list_parts`、`get_part`、`get_part_thumbnail` | `GET /similarity/index/{name}/parts`、`.../parts/{id}/thumbnail` |
+| | `list_parts(index, tag, filename, limit, offset, kind, tagged, include_paths)`、`get_part`、`get_part_thumbnail` | `GET /similarity/index/{name}/parts`、`.../parts/{id}/thumbnail` |
 | タグ | `list_tags`、`parts_by_tag` | `GET .../tags`、`GET .../parts?tags=` |
 | | `set_part_tags`、`tag_parts`、`untag_parts` | `PUT .../parts/{id}/tags`、`POST` / `DELETE .../tags/{tag}/parts` |
+| クラスタ | `map_clusters(index, clustering, n_clusters, kind, outlier_threshold, cluster, limit, offset)` | `POST .../map?include_tags=true` |
+| | `map_tree(index, node, include_members, limit, offset, kind, k_max, part_id)` | `POST .../map/tree` |
+| | `map_catalogue(index, threshold, k_max, kind, family_kind, family, limit, offset)` | `POST .../map/catalogue` |
+| | `tag_suggestions(index, tag, thresholds, status, kind, accept, review, limit, offset)` | `GET .../tag-suggestions` |
 | 登録 | `create_index(name)` | `POST /similarity/index/create` |
 | | `register_files(index, paths, folder, recursive, retry_timeouts)` | `POST /files/upload-from-path`、`POST .../jobs/add` |
 | | `job_status`、`job_report` | `GET .../jobs/{id}`、`GET .../jobs/{id}/report` |
@@ -90,8 +94,21 @@ API の制約に関する注記:
   サーバーが profile の既定値を使います。この項目がない古いサーバーでは付きません。
 - `embed_part` が返すのはモデル、次元、ボディ数です。embed エンドポイントには
   OBB（oriented bounding box）がありません。
-- `get_part` と `list_parts(filename=...)` は、1 件取得や名前フィルターの API が
-  ないため、一覧をページ送りして探します。
+- `list_parts(filename=...)` は、名前フィルターの API がないため、一覧をページ送りして
+  探します。`get_part` は 1 件取得の API がないため、最初に一覧全体を読み、約 5 分間
+  保持します。戻り値には `paths` が付きます。
+- `map_clusters`、`map_tree`、`map_catalogue`、`tag_suggestions` は大きな結果を要約し、
+  ページングして返します（1 回 100 行まで）。`map_clusters` のクラスタ番号は Web UI と
+  同じです（`cluster` = API の値 + 1、`-1` は Outliers）。座標は返しません。
+  `map_tree` の深さはルートを 1 と数え、ツリーの `L1`、`L2` 表示と同じです。`part_id`
+  を渡すと、その部品を含むノードの経路と、各ノードでその部品と同じタグを持つ件数を
+  返します。`tag_suggestions` は、エンドポイントに `status` の絞り込みとオフセットが
+  ないため、一覧全体を 1 回取得して MCP 側で絞り込み・ページングします。提案の採用は
+  しません。タグ付けは `tag_parts` で行ってください。
+- 応答は MCP のプロセス内にキャッシュします（一覧は約 5 分、マップ・ツリー・カタログは
+  約 30 分、提案は約 5 分）。このサーバーからタグを変更すると、キャッシュ内のタグを更新し、
+  そのインデックスの提案とカタログのキャッシュを捨てます。Web アプリやほかのクライアント
+  での変更は、一覧の期限が切れた後に反映されます。
 - `register_files` は各ファイルをパスでアップロードしてからジョブを投入します
   （1 回 500 件まで）。残りは続けて呼び出してください。ジョブは時間切れのファイルを
   2 パス目で再試行します（`retry_timeouts`、既定でオン。1 パスだけにするには
