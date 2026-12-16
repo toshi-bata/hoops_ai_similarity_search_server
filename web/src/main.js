@@ -35,6 +35,7 @@ import {
   otherUploadNames,
   searchActionFor,
   createSharedListLoader,
+  partIdsMatchingPath,
 } from './gallery-filter.js';
 
 // The virtual-scroll Browse gallery for the current index (null until chosen).
@@ -56,6 +57,13 @@ let gallerySearchTerms = [];
 // The tag-filtered whole-index list the search narrows; see
 // createSharedListLoader for why one fetch serves every search.
 const galleryList = createSharedListLoader();
+// The whole index's part list with upload paths, for the Shape Map's
+// folder/file Find part ('gear/136.stp'). Kept apart from galleryList: that
+// one follows the Gallery's tag filter and is dropped on every Gallery
+// rebuild, while the map searches every part of the index whatever the
+// Gallery shows. Keyed by index name; dropped on tag writes and deletions
+// (the tagFilter.reload hook) and when a registration job completes.
+const mapPathList = createSharedListLoader();
 let galleryBuildSeq = 0;
 
 // The gallery tag filter, the results tag filter (client-side slice of the
@@ -1573,6 +1581,25 @@ function renderFindPartStatus(result) {
   el.textContent = parts.join(' \u00b7 ');
 }
 
+// The file ids of the current index's parts whose upload paths match a Find
+// part query such as 'gear/136.stp', by the Gallery's rule. The list is
+// fetched once per index (mapPathList) and never through the Gallery's tag
+// filter or search words: the map finds a part whatever the Gallery shows.
+// The first query says what it is waiting for in the box's status line;
+// findPart's own report replaces it when the answer comes.
+async function resolveMapPathQuery(text) {
+  const name = state.indexName;
+  if (!name) return new Set();
+  const key = JSON.stringify([name]);
+  let all = mapPathList.peek(key);
+  if (!all) {
+    const el = document.getElementById('map-findpart-status');
+    if (el) el.textContent = 'Loading part paths\u2026';
+    all = await mapPathList.load(key, () => api.listAllParts(name, { includePaths: true }));
+  }
+  return partIdsMatchingPath(all, text);
+}
+
 // Shape Map onBusy handler: lock the map controls now, show the hint later.
 function setMapBusy(busy) {
   mapBusy = Boolean(busy);
@@ -1919,6 +1946,8 @@ function initMapUi() {
     // names are base names, so one name can belong to several parts, and
     // pressing Enter again steps to the next of them.
     onPartFound: renderFindPartStatus,
+    // A Find part query with '/' or '\' names a folder too; see resolveMapPathQuery.
+    resolvePathQuery: resolveMapPathQuery,
     getIndexName: () => state.indexName,
     // A set of parts was bulk-tagged from the map. Refresh the tag filters so
     // the new tag is selectable. With `reveal` (a legend row or a tree node)
@@ -2692,6 +2721,7 @@ function initTagsUi() {
   const reloadTagFilter = tagFilter.reload;
   tagFilter.reload = (...args) => {
     galleryList.invalidate();
+    mapPathList.invalidate();
     return reloadTagFilter(...args);
   };
   // The results filter slices the search hits on the client. It has no Delete
@@ -2725,6 +2755,8 @@ function initRegisterUi() {
     onJobComplete: async () => {
       const name = state.indexName;
       if (!name) return;
+      // New parts, and new upload paths for parts already there.
+      mapPathList.invalidate();
       try {
         const stats = await api.getIndexStats(name);
         showIndexProperties(stats);

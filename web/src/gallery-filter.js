@@ -54,6 +54,35 @@ export function termMatchesPart(term, part) {
   return Boolean(id) && id.startsWith(word);
 }
 
+// Is the Shape Map's Find part text a folder/file query (e.g. 'gear/136.stp'
+// or 'gear\136.stp')? Such a query is matched against the upload paths, as the
+// Gallery matches a word with '/'; anything else keeps the map's own name and
+// id matching.
+export function isPathQuery(text) {
+  return /[\\/]/.test(String(text == null ? '' : text));
+}
+
+// The ids of the *parts* ({ id, paths, ... }, as GET .../parts?include_paths=true
+// returns them) whose upload paths match *text*, by the Gallery's rule
+// (termMatchesPart). The whole text is one word: a folder name may hold spaces.
+export function partIdsMatchingPath(parts, text) {
+  const word = String(text == null ? '' : text).trim();
+  const out = new Set();
+  if (!word) return out;
+  for (const part of Array.isArray(parts) ? parts : []) {
+    if (part && typeof part.id === 'string' && termMatchesPart(word, part)) out.add(part.id);
+  }
+  return out;
+}
+
+// The map *points* ({ file_id, ... }) whose file id is in *fileIds*, in map
+// order. The candidates Find part steps through for a path query.
+export function pointsWithFileIds(points, fileIds) {
+  const ids = fileIds instanceof Set ? fileIds : new Set(fileIds || []);
+  if (!ids.size) return [];
+  return (Array.isArray(points) ? points : []).filter((p) => p && ids.has(p.file_id));
+}
+
 // The parts matching any of *terms*, in their original order, and the terms
 // that matched none of *parts* (in the order typed). No terms: every part.
 export function filterPartsByTerms(parts, terms) {

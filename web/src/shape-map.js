@@ -19,6 +19,7 @@
 import * as api from './api.js';
 import { showError } from './ui.js';
 import { legendRenderOrder, legendTagOrder } from './legend-order.js';
+import { isPathQuery, pointsWithFileIds } from './gallery-filter.js';
 import { splitFocusedCandidates } from './model-focus.js';
 import { clientId } from './client-id.js';
 import { openTagPopover } from './tag-picker.js';
@@ -334,6 +335,10 @@ export function createShapeMap({
   onOutlierThreshold,
   onUntaggedStale,
   getSearchContext,
+  // (text) => Promise<Set<file_id>>: the parts of the whole index whose upload
+  // paths match a folder/file query such as 'gear/136.stp'. The map's points
+  // carry base names only, so Find part asks the caller for the paths.
+  resolvePathQuery,
 }) {
   let active = false;
   let colorBy = 'cluster';
@@ -504,6 +509,9 @@ export function createShapeMap({
   // one: point order differs between clusterings, so "the first match" is not
   // the same part on a k-means map and a Ward map.
   let findPartMatches = [];
+  // Bumped by every findPart call, so a path query that is still waiting for
+  // the path list does not land after a newer query has already answered.
+  let findPartSeq = 0;
   // file_id -> file name, for every point of the current map. Built once per
   // map because the lookups are per row: scanning the points array for each of
   // 256 rows over 7,928 points is two million comparisons for a name.
@@ -3111,6 +3119,12 @@ export function createShapeMap({
   // substring: an exact name is never what the reader meant to use as a prefix
   // of another, and ids are exact by nature.
   //
+  // Text with '/' or '\' (e.g. 'gear/136.stp') is a folder/file query instead:
+  // the upload paths of the whole index are matched by the Gallery's rule
+  // (through resolvePathQuery) and the hits are looked up on this map by file
+  // id. A path that names parts this map does not show gets its own miss
+  // message, so "not in the index" and "filtered off this map" read apart.
+  //
   // Repeating the same query steps to the NEXT match rather than insisting on
   // the first. A file id is the SHA-256 of the file's contents while a file
   // name is only its base name, so two parts in different folders can share a
@@ -3156,49 +3170,80 @@ export function createShapeMap({
 
   async function findPart(query) {
     const text = String(query == null ? '' : query).trim();
+    const seq = ++findPartSeq;
     clearFoundPart();
     const miss = {
       found: false, matches: 0, index: -1, fileId: null, filename: null, label: null, list: [],
     };
-    if (!text || !mapData || !mapViewer) {
+    const reportMiss = () => {
       findPartQuery = null;
       findPartCursor = 0;
       findPartMatches = [];
       if (onPartFound) onPartFound(miss);
       return miss;
+    };
+    if (!text || !mapData || !mapViewer) return reportMiss();
+    let points = (mapData.points || []).filter(Boolean);
+    let needle = text.toLowerCase();
+    let matches = [];
+    if (isPathQuery(text) && resolvePathQuery) {
+      // 'gear/136.stp': the points know only '136.stp', which TMCAD reuses
+      // across folders, so the folder is matched against the upload paths of
+      // the whole index (the Gallery's rule) and the answer mapped back to the
+      // points by file id. '\' and '/' are one query, so they share a cursor.
+      needle = needle.replace(/\\/g, '/');
+      const forMap = mapData;
+      let ids;
+      try {
+        ids = await resolvePathQuery(text);
+      } catch (err) {
+        if (seq !== findPartSeq) return miss;
+        showError(new Error(
+          `Could not load the part paths to find "${text}": ${err && err.message ? err.message : err}`,
+        ));
+        return reportMiss();
+      }
+      // A newer query answered while this one waited, or the map was rebuilt:
+      // the newer state wins and this result is dropped.
+      if (seq !== findPartSeq) return miss;
+      if (mapData !== forMap || !mapViewer) return reportMiss();
+      points = (mapData.points || []).filter(Boolean);
+      matches = pointsWithFileIds(points, ids);
+      if (!matches.length && ids && ids.size) {
+        showError(new Error(
+          `"${text}" matches ${ids.size} part(s) in the index, but none is on this `
+          + 'map. It may be excluded by Show (Parts / Assemblies) or by a tag filter.',
+        ));
+        return reportMiss();
+      }
+    } else {
+      const byName = points.filter(
+        (p) => String(p.filename || '').toLowerCase() === needle,
+      );
+      const byId = byName.length ? [] : points.filter((p) => p.file_id === text);
+      // A file id is a 64-character hex hash, and the panel only ever shows its
+      // first 8 characters, so a prefix has to be accepted for the id on screen
+      // to be usable at all. Tried before the name substring because a hex string
+      // of 8 characters or more is practically never part of a file name: taking
+      // it for one would hide the id the reader actually typed.
+      const isIdPrefix = /^[0-9a-f]{8,}$/i.test(text);
+      const byIdPrefix = (byName.length || byId.length || !isIdPrefix)
+        ? []
+        : points.filter((p) => String(p.file_id || '').toLowerCase().startsWith(needle));
+      const bySubstring = (byName.length || byId.length || byIdPrefix.length)
+        ? []
+        : points.filter((p) => String(p.filename || '').toLowerCase().includes(needle));
+      matches = byName;
+      if (!matches.length) matches = byId;
+      if (!matches.length) matches = byIdPrefix;
+      if (!matches.length) matches = bySubstring;
     }
-    const points = (mapData.points || []).filter(Boolean);
-    const needle = text.toLowerCase();
-    const byName = points.filter(
-      (p) => String(p.filename || '').toLowerCase() === needle,
-    );
-    const byId = byName.length ? [] : points.filter((p) => p.file_id === text);
-    // A file id is a 64-character hex hash, and the panel only ever shows its
-    // first 8 characters, so a prefix has to be accepted for the id on screen
-    // to be usable at all. Tried before the name substring because a hex string
-    // of 8 characters or more is practically never part of a file name: taking
-    // it for one would hide the id the reader actually typed.
-    const isIdPrefix = /^[0-9a-f]{8,}$/i.test(text);
-    const byIdPrefix = (byName.length || byId.length || !isIdPrefix)
-      ? []
-      : points.filter((p) => String(p.file_id || '').toLowerCase().startsWith(needle));
-    const bySubstring = (byName.length || byId.length || byIdPrefix.length)
-      ? []
-      : points.filter((p) => String(p.filename || '').toLowerCase().includes(needle));
-    let matches = byName;
-    if (!matches.length) matches = byId;
-    if (!matches.length) matches = byIdPrefix;
-    if (!matches.length) matches = bySubstring;
     if (!matches.length) {
-      findPartQuery = null;
-      findPartCursor = 0;
-      findPartMatches = [];
       showError(new Error(
         `No part named "${text}" in this map. It may be excluded by Show `
         + '(Parts / Assemblies) or by a tag filter.',
       ));
-      if (onPartFound) onPartFound(miss);
-      return miss;
+      return reportMiss();
     }
     if (findPartQuery === needle) findPartCursor += 1;
     else findPartCursor = 0;

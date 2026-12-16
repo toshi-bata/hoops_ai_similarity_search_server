@@ -187,6 +187,35 @@ class WebGalleryFilterTests(unittest.TestCase):
         )
         self.assertEqual(out, [True, ["B"]])
 
+    # -- the Shape Map's folder/file Find part -------------------------------
+
+    def test_path_query_needs_a_slash_or_backslash(self):
+        out = self.run_js(
+            "return ['bearing/1021.stp', 'bearing\\\\1021.stp', '1021.stp', 'aa11', '', null]"
+            ".map((t) => m.isPathQuery(t));"
+        )
+        self.assertEqual(out, [True, True, False, False, False, False])
+
+    def test_path_ids_tell_parts_sharing_a_name_apart(self):
+        out = self.run_js(
+            "return ['bearing/1021.stp', 'NUT\\\\1021.STP', ' tmcad/ ', 'gear/1021.stp']"
+            ".map((t) => [...m.partIdsMatchingPath(parts, t)]);"
+        )
+        self.assertEqual(out, [["aa11"], ["bb22"], ["aa11", "bb22", "ee55"], []])
+
+    def test_path_ids_follow_the_recorded_path_not_the_listed_name(self):
+        # ee55 is listed as 1002.stp but was uploaded as bearing/989.stp.
+        out = self.run_js("return [...m.partIdsMatchingPath(parts, 'bearing/989.stp')];")
+        self.assertEqual(out, ["ee55"])
+
+    def test_points_with_file_ids_keep_map_order(self):
+        out = self.run_js(
+            "const pts = [{file_id: 'bb22'}, null, {file_id: 'x'}, {file_id: 'aa11'}];"
+            "return [m.pointsWithFileIds(pts, new Set(['aa11', 'bb22'])).map((p) => p.file_id),"
+            " m.pointsWithFileIds(pts, new Set(['zz'])), m.pointsWithFileIds(pts, new Set())];"
+        )
+        self.assertEqual(out, [["bb22", "aa11"], [], []])
+
 
 if __name__ == "__main__":
     unittest.main()
