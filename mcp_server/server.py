@@ -28,11 +28,12 @@ from mcp.server.fastmcp import FastMCP, Image
 
 HERE = Path(__file__).resolve().parent
 
-# Output limits: every tool answers with a few KB at most.
+# Output limits: most tools answer with a few KB; search_similar with a large k
+# is the exception (summary_only keeps it small).
 MAX_FILES_COMPARE = 20
 MAX_PAIRS = 100
 MAX_LIST = 100
-MAX_SEARCH_K = 50
+MAX_SEARCH_K = 500
 MAX_IDS_PER_CALL = 500
 MAX_REGISTER_FILES = 500
 MAX_VARIANTS = 19
@@ -600,34 +601,87 @@ def model_consistency(index: str) -> dict:
     }
 
 
+def _search_hits(index: str, fid: str, k: int, mode: str, kind: str,
+                 untagged_only: bool) -> list:
+    route = "search" if mode == "part" else "search-assembly"
+    params: dict = {"file_id": fid, "top_k": k}
+    if kind != "any":
+        params["kind"] = kind
+    if untagged_only:
+        params["tagged"] = False
+    return api("POST", f"{_ix(index)}/{route}", params=params).get("hits", [])[:k]
+
+
+def _known_tags(index: str) -> dict:
+    """{part_id: tags} from the cached listing; empty when it cannot be read."""
+    try:
+        return {pid: list(it.get("tags") or []) for pid, it in _parts_index(index).items()}
+    except (SimError, AttributeError, KeyError, TypeError):
+        return {}
+
+
+def _score_range(scores: list) -> dict:
+    if not scores:
+        return {"min": None, "max": None}
+    return {"min": round(min(scores), 4), "max": round(max(scores), 4)}
+
+
 @mcp.tool()
 def search_similar(index: str, path: Optional[str] = None, part_id: Optional[str] = None,
-                   k: int = 20, mode: str = "part") -> dict:
+                   k: int = 20, mode: str = "part", min_score: Optional[float] = None,
+                   untagged_only: bool = False, kind: str = "any",
+                   summary_only: bool = False) -> dict:
     """Find parts (mode "part") or assemblies (mode "assembly") similar to a query.
 
     Give either ``path`` (a file on the server machine) or ``part_id``. The
     server applies its checkpoint's default thresholds; ``score_profile`` in
     the result tells how to read the scores (``part_search_default`` /
     ``assembly_search_default`` is the usual "similar" line).
+
+    ``k`` is at most 500. ``min_score`` drops hits scoring below it.
+    ``untagged_only`` keeps hits without any tag (filtered after ranking, so
+    fewer than ``k`` can come back). ``kind`` ("any", "part", "assembly")
+    filters hits in mode "part". Each hit carries its ``tags``.
+    ``summary_only`` returns no hits, only ``count``, ``score`` (min, max,
+    median) and ``tags`` (hits per tag) with ``untagged`` -- use it to size a
+    neighbourhood before ``tag_search_results``.
     """
     if bool(path) == bool(part_id):
         return {"error": "Give exactly one of path or part_id."}
     if mode not in ("part", "assembly"):
         return {"error": "mode must be 'part' or 'assembly'."}
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'any', 'part' or 'assembly'."}
+    if kind != "any" and mode == "assembly":
+        return {"error": "kind applies to mode 'part' only."}
     k = max(1, min(int(k), MAX_SEARCH_K))
     try:
         fid = part_id or upload_path(path)[0]
-        route = "search" if mode == "part" else "search-assembly"
-        data = api("POST", f"{_ix(index)}/{route}", params={"file_id": fid, "top_k": k})
+        raw = _search_hits(index, fid, k, mode, kind, untagged_only)
     except SimError as exc:
         return {"error": str(exc)}
+    if min_score is not None:
+        raw = [h for h in raw if h["score"] >= float(min_score)]
+    known = _known_tags(index) if raw else {}
     hits = []
-    for h in data.get("hits", [])[:k]:
+    for h in raw:
         row = {"part_id": h["id"], "filename": (h.get("metadata") or {}).get("filename"),
-               "score": round(h["score"], 4)}
+               "score": round(h["score"], 4), "tags": known.get(h["id"], [])}
         if mode == "assembly":
             row["coverage"] = round(h.get("coverage", 0.0), 4)
         hits.append(row)
+    if summary_only:
+        scores = sorted(h["score"] for h in raw)
+        tags, untagged = _tag_counts(h["tags"] for h in hits)
+        median = None
+        if scores:
+            mid = len(scores) // 2
+            median = scores[mid] if len(scores) % 2 else (scores[mid - 1] + scores[mid]) / 2
+        return _with_profile({
+            "count": len(hits),
+            "score": {**_score_range(scores),
+                      "median": None if median is None else round(median, 4)},
+            "tags": tags[:MAX_LIST], "untagged": untagged})
     return _with_profile({"hits": hits, "count": len(hits)})
 
 
@@ -1265,6 +1319,261 @@ def tag_suggestions(index: str, tag: Optional[str] = None, thresholds: str = "pe
     return {"index": index, "profile": d.get("profile"), "thresholds": d.get("thresholds"),
             "accept": d.get("accept"), "review": d.get("review"), "kind": d.get("kind"),
             "tag": tag, "summary": summary, "suggestions": out_rows, **page}
+
+
+# ---------------------------------------------------------------------------
+# Bulk tagging by node, cluster, suggestion or search (untagged parts only)
+# ---------------------------------------------------------------------------
+
+MAX_RETURN_IDS = 100
+
+
+def _check_tag(tag: str) -> Optional[str]:
+    """The server's rules for a tag name, checked here so dry runs agree."""
+    t = (tag or "").strip()
+    if not t:
+        return "tag must not be empty."
+    if "/" in t or "\\" in t:
+        return "tag must not contain '/' or '\\'."
+    if len(t) > 64:
+        return "tag must be at most 64 characters."
+    return None
+
+
+def _tag_untagged(index: str, tag: str, candidates, kind: str, dry_run: bool,
+                  return_ids: bool) -> tuple:
+    """Tag the untagged parts of the right kind among *candidates*.
+
+    Returns (summary, tagged ids). A real run re-reads the listing first, so a
+    part tagged elsewhere since the cache was filled is still skipped (one
+    part, one tag); a dry run answers from the cache.
+    """
+    tag = tag.strip()
+    ids = list(dict.fromkeys(c for c in candidates if c))
+    parts = _parts_index(index, refresh=not dry_run)
+    targets, other_tags, skipped_kind, missing = [], [], 0, 0
+    for pid in ids:
+        it = parts.get(pid)
+        if it is None:
+            missing += 1
+        elif kind != "any" and it.get("kind") != kind:
+            skipped_kind += 1
+        elif it.get("tags"):
+            other_tags.append(it["tags"])
+        else:
+            targets.append(pid)
+    by_tag, _ = _tag_counts(other_tags)
+    out: dict = {"index": index, "tag": tag, "dry_run": bool(dry_run),
+                 "requested": len(ids), "tagged": len(targets),
+                 "skipped_already_tagged": {"count": len(other_tags), "by_tag": by_tag[:5]},
+                 "skipped_kind": skipped_kind}
+    if missing:
+        out["skipped_not_found"] = missing
+    done = list(targets)
+    if not dry_run and targets:
+        done, refused = [], []
+        for start in range(0, len(targets), MAX_IDS_PER_CALL):
+            chunk = targets[start:start + MAX_IDS_PER_CALL]
+            res = _bulk("POST", index, tag, chunk)
+            if "error" in res:
+                out["error"] = res["error"]
+                out["not_attempted"] = len(targets) - start
+                break
+            gone = {s.get("part_id") for s in res.get("skipped") or [] if isinstance(s, dict)}
+            refused += [s for s in res.get("skipped") or [] if isinstance(s, dict)]
+            done += [p for p in chunk if p not in gone]
+        out["tagged"] = len(done)
+        if refused:
+            reasons: dict = {}
+            for s in refused:
+                reasons[str(s.get("reason"))] = reasons.get(str(s.get("reason")), 0) + 1
+            out["skipped_by_server"] = {"count": len(refused), "reasons": reasons}
+    if return_ids:
+        out["tagged_ids"] = done[:MAX_RETURN_IDS]
+        out["tagged_ids_truncated"] = len(done) > MAX_RETURN_IDS
+    return out, done
+
+
+@mcp.tool()
+def tag_tree_node(index: str, node: int, tag: str, kind: str = "part", k_max: int = 2048,
+                  dry_run: bool = False, return_ids: bool = False) -> dict:
+    """Tag every untagged part of one node of the Ward tree (as map_tree shows it).
+
+    ``node`` is a node id from map_tree with the same ``kind`` and ``k_max``;
+    all of its members are candidates, the way "Tag..." on a tree row works in
+    the web UI. See map_tree(part_id=...) to choose the depth first.
+
+    Only parts without any tag are tagged: a part that already has a tag
+    (another one or this one) is skipped and counted, never overwritten. Run
+    with dry_run=true first to see how many parts it would tag. The answer is
+    counts only (requested, tagged, skipped_already_tagged with its top 5
+    tags, skipped_kind); return_ids=true adds up to 100 of the tagged ids.
+    Undo with untag_parts.
+    """
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    bad = _check_tag(tag)
+    if bad:
+        return {"error": bad}
+    try:
+        t = _tree_data(index, kind, k_max, "ward")
+        if int(node) not in t["nodes"]:
+            return {"error": f"No node {node} in this tree."}
+        fids = t["file_ids"]
+        out, _ = _tag_untagged(index, tag, [fids[i] for i in t["members"][int(node)]],
+                               kind, dry_run, return_ids)
+    except SimError as exc:
+        return {"error": str(exc)}
+    return {**out, "node": int(node), "depth": t["depth"].get(int(node))}
+
+
+@mcp.tool()
+def tag_cluster(index: str, cluster: int, tag: str, clustering: str = "kmeans",
+                n_clusters: int = 256, outlier_threshold: float = 0.0, kind: str = "part",
+                min_sim: Optional[float] = None, dry_run: bool = False,
+                return_ids: bool = False) -> dict:
+    """Tag the untagged members of one Shape Map cluster (as map_clusters shows it).
+
+    ``cluster`` is the UI number (1-based, same as map_clusters); Outliers
+    (-1) cannot be tagged as a unit. Pass the same clustering, n_clusters,
+    outlier_threshold and kind as the map_clusters call it came from.
+    ``min_sim`` keeps only members whose cosine to the cluster centroid is at
+    least that value; ``below_min_sim`` counts the rest.
+
+    Only parts without any tag are tagged: a part that already has a tag
+    (another one or this one) is skipped and counted, never overwritten. Run
+    with dry_run=true first to see how many parts it would tag. The answer is
+    counts only (requested, tagged, skipped_already_tagged with its top 5
+    tags, skipped_kind); return_ids=true adds up to 100 of the tagged ids.
+    Undo with untag_parts.
+    """
+    if clustering not in ("kmeans", "ward", "average"):
+        return {"error": "clustering must be 'kmeans', 'ward' or 'average'."}
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    if int(cluster) < 1:
+        return {"error": "cluster is the UI number, 1 or more; Outliers cannot be tagged."}
+    bad = _check_tag(tag)
+    if bad:
+        return {"error": bad}
+    try:
+        data = _map_data(index, clustering, n_clusters, kind, outlier_threshold)
+        members = [p for p in data["points"] if p["cluster"] == int(cluster) - 1]
+        if not members:
+            return {"error": f"No cluster {cluster} on this map: clusters are numbered "
+                             f"1..{data['clusters']} as in the UI."}
+        kept = members
+        if min_sim is not None:
+            kept = [p for p in members
+                    if p["sim"] is not None and p["sim"] >= float(min_sim)]
+        kept.sort(key=lambda p: -(p["sim"] if p["sim"] is not None else -2.0))
+        out, _ = _tag_untagged(index, tag, [p["file_id"] for p in kept],
+                               kind, dry_run, return_ids)
+    except SimError as exc:
+        return {"error": str(exc)}
+    out = {**out, "cluster": int(cluster), "members": len(members)}
+    if min_sim is not None:
+        out["below_min_sim"] = len(members) - len(kept)
+    return out
+
+
+@mcp.tool()
+def adopt_suggestions(index: str, tag: str, status: str = "accept",
+                      max_parts: Optional[int] = None, min_similarity: Optional[float] = None,
+                      thresholds: str = "per_tag", kind: str = "part",
+                      dry_run: bool = False, return_ids: bool = False) -> dict:
+    """Adopt the tag suggestions of one tag in a single call (as tag_suggestions lists them).
+
+    Rows whose suggested tags include ``tag`` are adopted: ``status="accept"``
+    takes accept rows only, ``"review"`` takes accept and review rows.
+    ``min_similarity`` drops rows below it; ``max_parts`` keeps the most
+    similar ones only. Only ``tag`` is assigned. ``similarity`` gives the
+    lowest and highest similarity of the rows tagged (would be, in a dry run).
+    The cached suggestions of the index are dropped after a real run.
+
+    Only parts without any tag are tagged: a part that already has a tag
+    (another one or this one) is skipped and counted, never overwritten. Run
+    with dry_run=true first to see how many parts it would tag. The answer is
+    counts only (requested, tagged, skipped_already_tagged with its top 5
+    tags, skipped_kind); return_ids=true adds up to 100 of the tagged ids.
+    Undo with untag_parts.
+    """
+    if status not in ("accept", "review"):
+        return {"error": "status must be 'accept' or 'review'."}
+    if thresholds not in ("global", "per_tag"):
+        return {"error": "thresholds must be 'global' or 'per_tag'."}
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    bad = _check_tag(tag)
+    if bad:
+        return {"error": bad}
+    name = tag.strip()
+    listed = tag_suggestions(index, tag=name, thresholds=thresholds, kind=kind, limit=1)
+    if "error" in listed:
+        return listed
+    hit = _suggest_cache.get((index, name, thresholds, kind, None, None))
+    d = hit[1] if hit else {}
+    wanted = ("accept",) if status == "accept" else ("accept", "review")
+    rows = [s for s in d.get("suggestions") or []
+            if name in (s.get("tags") or []) and s.get("status") in wanted
+            and (min_similarity is None
+                 or (s.get("similarity") or 0.0) >= float(min_similarity))]
+    rows.sort(key=lambda s: -(s.get("similarity") or 0.0))
+    if max_parts is not None:
+        rows = rows[:max(0, int(max_parts))]
+    sim = {s.get("file_id"): float(s.get("similarity") or 0.0) for s in rows}
+    try:
+        out, done = _tag_untagged(index, name, [s.get("file_id") for s in rows],
+                                  kind, dry_run, return_ids)
+    except SimError as exc:
+        return {"error": str(exc)}
+    return {**out, "status": status,
+            "similarity": _score_range([sim[p] for p in done if p in sim])}
+
+
+@mcp.tool()
+def tag_search_results(index: str, part_id: str, tag: str, k: int = 200,
+                       min_score: Optional[float] = None, kind: str = "part",
+                       dry_run: bool = False, return_ids: bool = False) -> dict:
+    """Tag the untagged parts most similar to one part (search_similar, untagged hits).
+
+    Searches with ``part_id`` as the query (``k`` at most 500) for untagged
+    hits and tags those scoring at least ``min_score``; omitted, the score
+    profile's ``part_search_default`` is used. Check the neighbourhood first
+    with search_similar(summary_only=true, untagged_only=true). ``score``
+    gives the lowest and highest score of the hits taken; the query part
+    itself is not tagged.
+
+    Only parts without any tag are tagged: a part that already has a tag
+    (another one or this one) is skipped and counted, never overwritten. Run
+    with dry_run=true first to see how many parts it would tag. The answer is
+    counts only (requested, tagged, skipped_already_tagged with its top 5
+    tags, skipped_kind); return_ids=true adds up to 100 of the tagged ids.
+    Undo with untag_parts.
+    """
+    if kind not in ("any", "part", "assembly"):
+        return {"error": "kind must be 'part', 'assembly' or 'any'."}
+    bad = _check_tag(tag)
+    if bad:
+        return {"error": bad}
+    k = max(1, min(int(k), MAX_SEARCH_K))
+    try:
+        raw = _search_hits(index, part_id, k, "part", kind, True)
+    except SimError as exc:
+        return {"error": str(exc)}
+    if min_score is None:
+        prof = _score_profile()
+        min_score = (prof or {}).get("defaults", {}).get("part_search_default")
+        if min_score is None:
+            return {"error": "The server reports no score profile; give min_score."}
+    hits = [h for h in raw if h["id"] != part_id and h["score"] >= float(min_score)]
+    try:
+        out, _ = _tag_untagged(index, tag, [h["id"] for h in hits], kind, dry_run, return_ids)
+    except SimError as exc:
+        return {"error": str(exc)}
+    return {**out, "query": part_id, "min_score": round(float(min_score), 4),
+            "hits": len(raw), "score": _score_range([h["score"] for h in hits])}
+
 
 
 # ---------------------------------------------------------------------------

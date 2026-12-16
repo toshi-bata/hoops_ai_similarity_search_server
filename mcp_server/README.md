@@ -67,7 +67,7 @@ machine, or with a server that can see the same paths.
 | | `make_transformed_copy(path, translate, rotate_deg, axis)` | none (local file) |
 | | `translation_stability(path, shifts, rotations_deg, timeout)` | as `compare_parts` |
 | Search | `list_indexes`, `index_stats(index)`, `model_consistency(index)` | `GET /similarity/index/list`, `GET /similarity/index/{name}/stats`, `GET /similarity/index/{name}/model-consistency` |
-| | `search_similar(index, path or part_id, k, mode)` | `POST /similarity/index/{name}/search` or `/search-assembly`, `GET /client-config` |
+| | `search_similar(index, path or part_id, k, mode, min_score, untagged_only, kind, summary_only)` | `POST /similarity/index/{name}/search` or `/search-assembly`, `GET /client-config` |
 | | `list_parts(index, tag, filename, limit, offset, kind, tagged, include_paths)`, `get_part`, `get_part_thumbnail` | `GET /similarity/index/{name}/parts`, `.../parts/{id}/thumbnail` |
 | Tags | `list_tags`, `parts_by_tag` | `GET .../tags`, `GET .../parts?tags=` |
 | | `set_part_tags`, `tag_parts`, `untag_parts` | `PUT .../parts/{id}/tags`, `POST` / `DELETE .../tags/{tag}/parts` |
@@ -75,6 +75,10 @@ machine, or with a server that can see the same paths.
 | | `map_tree(index, node, include_members, limit, offset, kind, k_max, part_id)` | `POST .../map/tree` |
 | | `map_catalogue(index, threshold, k_max, kind, family_kind, family, limit, offset)` | `POST .../map/catalogue` |
 | | `tag_suggestions(index, tag, thresholds, status, kind, accept, review, limit, offset)` | `GET .../tag-suggestions` |
+| Bulk tagging | `tag_tree_node(index, node, tag, kind, k_max, dry_run, return_ids)` | `POST .../map/tree`, `GET .../parts`, `POST .../tags/{tag}/parts` |
+| | `tag_cluster(index, cluster, tag, clustering, n_clusters, outlier_threshold, kind, min_sim, dry_run, return_ids)` | `POST .../map`, `GET .../parts`, `POST .../tags/{tag}/parts` |
+| | `adopt_suggestions(index, tag, status, max_parts, min_similarity, thresholds, kind, dry_run, return_ids)` | `GET .../tag-suggestions`, `GET .../parts`, `POST .../tags/{tag}/parts` |
+| | `tag_search_results(index, part_id, tag, k, min_score, kind, dry_run, return_ids)` | `POST .../search?tagged=false`, `GET /client-config`, `GET .../parts`, `POST .../tags/{tag}/parts` |
 | Register | `create_index(name)` | `POST /similarity/index/create` |
 | | `register_files(index, paths, folder, recursive, retry_timeouts)` | `POST /files/upload-from-path`, `POST .../jobs/add` |
 | | `job_status`, `job_report` | `GET .../jobs/{id}`, `GET .../jobs/{id}/report` |
@@ -82,8 +86,9 @@ machine, or with a server that can see the same paths.
 Irreversible operations (deleting tags, clearing every tag, deleting an index
 or a part) are deliberately not offered; use the web app for them.
 
-Every answer is a few KB at most. Lists carry a limit, a total and a
-`has_more` flag. A call returns within about a minute: registration is a job
+Answers are kept small: most are a few KB, and only `search_similar` with a
+large `k` (up to 500) can be bigger, so use `summary_only` or `min_score` there.
+Lists carry a limit, a total and a `has_more` flag. A call returns within about a minute: registration is a job
 you poll, and `compare_parts` and `translation_stability` take a `timeout` and
 return what they have, with `timed_out` set, when it passes.
 
@@ -109,6 +114,19 @@ Notes on what the API allows:
   `tag_suggestions` fetches the full list once and filters by `status` and
   pages here, since the endpoint has neither. Nothing is adopted: tag with
   `tag_parts`.
+- The bulk tagging tools tag a tree node, a cluster, the suggestions of one
+  tag or the neighbours of one part in a single call, the way "Tag..." works
+  in the web app. They tag untagged parts only (one part, one tag: a part
+  that has any tag is skipped and counted, never overwritten) and of `kind`
+  `part` by default. They answer with counts (`requested`, `tagged`,
+  `skipped_already_tagged` with its top 5 tags, `skipped_kind`), not ids;
+  `return_ids=true` adds up to 100 tagged ids. `dry_run=true` writes nothing
+  and returns the same counts, so check the size first. A real run re-reads
+  the listing before writing, then posts in batches of 500. Undo with
+  `untag_parts`.
+- `search_similar` takes `k` up to 500, `min_score`, `untagged_only`
+  (`tagged=false`), `kind` and `summary_only` (count, score min/max/median
+  and hits per tag, no hits). Each hit carries its `tags`.
 - Responses are cached in the MCP process (listing about 5 minutes, maps,
   trees and catalogues about 30 minutes, suggestions about 5 minutes). Tag
   edits made through this server update the cached tags, and drop the cached

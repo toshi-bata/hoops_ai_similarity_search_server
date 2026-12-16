@@ -613,3 +613,197 @@ def test_map_catalogue_families_and_members(srv):
     fam = srv.map_catalogue("idx", family=3, limit=2)
     assert [m["part_id"] for m in fam["members"]] == ["c", "d"] and fam["has_more"]
     assert len(calls) == 1
+
+
+# -- bulk tagging --------------------------------------------------------------
+
+
+class FakeSim:
+    """A tiny stateful similarity server: listing, bulk tag, map, tree, search."""
+
+    def __init__(self, parts, profile=None):
+        self.parts = {p["id"]: p for p in parts}
+        self.posts = []
+        self.listings = 0
+        self.map_points = []
+        self.tree = None
+        self.suggestions = []
+        self.suggest_calls = 0
+        self.hits = []
+        self.search_params = None
+        self.profile = profile
+
+    def __call__(self, request):
+        path = request.url.path
+        if path == "/similarity/index/list":
+            return httpx.Response(200, json=[])
+        if path == "/client-config":
+            if self.profile is None:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            return httpx.Response(200, json={"score_profile": self.profile})
+        if "/tags/" in path and path.endswith("/parts") and request.method == "POST":
+            tag = path.split("/tags/")[1].split("/")[0]
+            ids = json.loads(request.content)["part_ids"]
+            self.posts.append(list(ids))
+            for pid in ids:
+                self.parts[pid]["tags"] = self.parts[pid]["tags"] + [tag]
+            return httpx.Response(200, json={"tag": tag, "updated": len(ids), "skipped": []})
+        if path.endswith("/parts"):
+            self.listings += 1
+            items = [dict(p, tags=list(p["tags"])) for p in self.parts.values()]
+            return httpx.Response(200, json={"total": len(items), "offset": 0,
+                                             "limit": 2000, "items": items})
+        if path.endswith("/map"):
+            return httpx.Response(200, json={"index": "idx", "count": len(self.map_points),
+                                             "clusters": 2, "dims": 3, "groups": [],
+                                             "legend": [], "points": self.map_points})
+        if path.endswith("/map/tree"):
+            return httpx.Response(200, json=self.tree)
+        if path.endswith("/tag-suggestions"):
+            self.suggest_calls += 1
+            return httpx.Response(200, json={
+                "index": "idx", "profile": "v3", "accept": 0.85, "review": 0.8,
+                "kind": "part", "tag": request.url.params.get("tag"),
+                "thresholds": "per_tag", "summary": {}, "suggestions": self.suggestions})
+        if path.endswith("/search"):
+            self.search_params = dict(request.url.params)
+            return httpx.Response(200, json={"hits": self.hits, "count": len(self.hits)})
+        return httpx.Response(404, json={"detail": "unexpected " + path})
+
+
+def _part(pid, tags=(), kind="part"):
+    return {"id": pid, "filename": f"{pid}.stp", "kind": kind, "bodies": 1,
+            "tags": list(tags), "paths": [], "thumbnail_url": None}
+
+
+def _small_tree():
+    return {"index": "idx", "count": 4, "k_max": 2048, "levels": [1, 2],
+            "file_ids": ["a", "b", "c", "d"], "leaf": [1, 1, 1, 2],
+            "nodes": [
+                {"id": 0, "parent": -1, "level": 0, "count": 4, "height": 1.0,
+                 "cohesion": 0.5, "centre": "a", "filename": "a.stp"},
+                {"id": 1, "parent": 0, "level": 1, "count": 3, "height": 0.5,
+                 "cohesion": 0.8, "centre": "b", "filename": "b.stp"},
+                {"id": 2, "parent": 0, "level": 1, "count": 1, "height": 0.0,
+                 "cohesion": None, "centre": "d", "filename": "d.stp"},
+            ]}
+
+
+def test_tag_tree_node_skips_tagged_parts_and_dry_run_writes_nothing(srv):
+    fake = FakeSim([_part("a", ["nut"]), _part("b"), _part("c"), _part("d", kind="assembly")])
+    fake.tree = _small_tree()
+    srv._transport = _transport(fake)
+    dry = srv.tag_tree_node("idx", 0, "gear", dry_run=True)
+    assert fake.posts == []
+    assert dry["dry_run"] and dry["requested"] == 4 and dry["tagged"] == 2
+    assert dry["skipped_already_tagged"] == {"count": 1, "by_tag": [{"tag": "nut", "count": 1}]}
+    assert dry["skipped_kind"] == 1 and dry["depth"] == 1
+    assert "tagged_ids" not in dry
+    out = srv.tag_tree_node("idx", 0, "gear", return_ids=True)
+    assert fake.posts == [["b", "c"]]
+    assert out["tagged"] == 2 and out["tagged_ids"] == ["b", "c"]
+    assert not out["tagged_ids_truncated"]
+    assert srv.get_part("idx", "b")["tags"] == ["gear"]
+    assert srv.get_part("idx", "a")["tags"] == ["nut"]
+    again = srv.tag_tree_node("idx", 1, "gear")
+    assert again["tagged"] == 0 and again["skipped_already_tagged"]["count"] == 3
+    assert fake.posts == [["b", "c"]]
+    assert "error" in srv.tag_tree_node("idx", 99, "gear")
+
+
+def test_real_run_rereads_the_listing_so_parts_tagged_elsewhere_are_skipped(srv):
+    fake = FakeSim([_part("a"), _part("b"), _part("c"), _part("d")])
+    fake.tree = _small_tree()
+    srv._transport = _transport(fake)
+    assert srv.tag_tree_node("idx", 1, "gear", dry_run=True)["tagged"] == 3
+    fake.parts["b"]["tags"] = ["other"]  # tagged in the web app meanwhile
+    out = srv.tag_tree_node("idx", 1, "gear")
+    assert fake.posts == [["a", "c"]] and out["tagged"] == 2
+    assert out["skipped_already_tagged"]["by_tag"] == [{"tag": "other", "count": 1}]
+
+
+def test_tag_cluster_splits_writes_by_500_and_filters_by_min_sim(srv):
+    ids = [f"p{i:04d}" for i in range(1200)]
+    fake = FakeSim([_part(p) for p in ids] + [_part("x")])
+    fake.map_points = [{"file_id": p, "filename": p, "x": 0, "y": 0, "z": 0, "cluster": 0,
+                        "sim": 0.9, "tags": []} for p in ids]
+    fake.map_points.append({"file_id": "x", "filename": "x", "x": 0, "y": 0, "z": 0,
+                            "cluster": 0, "sim": 0.2, "tags": []})
+    srv._transport = _transport(fake)
+    out = srv.tag_cluster("idx", 1, "gear", min_sim=0.5, return_ids=True)
+    assert [len(c) for c in fake.posts] == [500, 500, 200]
+    assert out["tagged"] == 1200 and out["below_min_sim"] == 1 and out["members"] == 1201
+    assert len(out["tagged_ids"]) == 100 and out["tagged_ids_truncated"]
+    assert fake.parts["x"]["tags"] == []
+    clusters = srv.map_clusters("idx")["clusters"]
+    assert clusters[0]["top_tags"] == [{"tag": "gear", "count": 1200}]
+    assert clusters[0]["untagged"] == 1
+    assert "error" in srv.tag_cluster("idx", -1, "gear")
+    assert "error" in srv.tag_cluster("idx", 5, "gear")
+    assert "error" in srv.tag_cluster("idx", 1, "a/b")
+
+
+def _suggestion(pid, tag, sim, status):
+    return {"file_id": pid, "name": f"{pid}.stp", "kind": "part", "tags": [tag],
+            "source_file_id": "s", "source_name": "s.stp", "similarity": sim,
+            "status": status}
+
+
+def test_adopt_suggestions_filters_by_status_similarity_and_max_parts(srv):
+    fake = FakeSim([_part(p) for p in "abcdef"] + [_part("t", ["gear"])])
+    fake.suggestions = [
+        _suggestion("a", "gear", 0.97, "accept"), _suggestion("b", "gear", 0.93, "accept"),
+        _suggestion("c", "gear", 0.90, "accept"), _suggestion("d", "gear", 0.82, "review"),
+        _suggestion("e", "nut", 0.99, "accept"), _suggestion("t", "gear", 0.95, "accept"),
+    ]
+    srv._transport = _transport(fake)
+    dry = srv.adopt_suggestions("idx", "gear", dry_run=True)
+    assert fake.posts == [] and dry["tagged"] == 3 and dry["requested"] == 4
+    assert dry["skipped_already_tagged"]["count"] == 1
+    assert dry["similarity"] == {"min": 0.9, "max": 0.97}
+    assert srv.adopt_suggestions("idx", "gear", status="review", dry_run=True)["tagged"] == 4
+    assert srv.adopt_suggestions("idx", "gear", min_similarity=0.92,
+                                 dry_run=True)["tagged"] == 2
+    calls = fake.suggest_calls
+    out = srv.adopt_suggestions("idx", "gear", status="review", max_parts=2)
+    assert fake.suggest_calls == calls
+    assert fake.posts == [["a"]]  # t (0.95) is already tagged
+    assert out["requested"] == 2 and out["similarity"] == {"min": 0.97, "max": 0.97}
+    srv.tag_suggestions("idx", tag="gear")
+    assert fake.suggest_calls == calls + 1  # the cache was dropped by the write
+    assert "error" in srv.adopt_suggestions("idx", "gear", status="maybe")
+
+
+def test_search_similar_filters_summarises_and_adds_tags(srv):
+    fake = FakeSim([_part("a", ["gear"]), _part("b"), _part("c", ["gear"])])
+    fake.hits = [{"id": "a", "score": 0.9, "metadata": {"filename": "a.stp"}},
+                 {"id": "b", "score": 0.6, "metadata": {"filename": "b.stp"}},
+                 {"id": "c", "score": 0.3, "metadata": {"filename": "c.stp"}}]
+    srv._transport = _transport(fake)
+    out = srv.search_similar("idx", part_id="q", k=1000, min_score=0.5, kind="part",
+                             untagged_only=True)
+    assert fake.search_params["top_k"] == "500"
+    assert fake.search_params["kind"] == "part" and fake.search_params["tagged"] == "false"
+    assert [h["part_id"] for h in out["hits"]] == ["a", "b"]
+    assert out["hits"][0]["tags"] == ["gear"] and out["hits"][1]["tags"] == []
+    summary = srv.search_similar("idx", part_id="q", summary_only=True)
+    assert "hits" not in summary and summary["count"] == 3
+    assert summary["score"] == {"min": 0.3, "max": 0.9, "median": 0.6}
+    assert summary["tags"] == [{"tag": "gear", "count": 2}] and summary["untagged"] == 1
+    assert "kind" not in fake.search_params and "tagged" not in fake.search_params
+
+
+def test_tag_search_results_uses_the_profile_threshold(srv):
+    fake = FakeSim([_part("q"), _part("a"), _part("b"), _part("c")], profile=V3_PROFILE)
+    fake.hits = [{"id": "q", "score": 1.0}, {"id": "a", "score": 0.8},
+                 {"id": "b", "score": 0.4}, {"id": "c", "score": 0.2}]
+    srv._transport = _transport(fake)
+    dry = srv.tag_search_results("idx", "q", "gear", dry_run=True)
+    assert fake.search_params["tagged"] == "false" and fake.search_params["kind"] == "part"
+    assert fake.search_params["top_k"] == "200"
+    assert dry["min_score"] == 0.31 and dry["requested"] == 2 and fake.posts == []
+    assert dry["score"] == {"min": 0.4, "max": 0.8}
+    out = srv.tag_search_results("idx", "q", "gear", min_score=0.5)
+    assert fake.posts == [["a"]] and out["tagged"] == 1
+    fake.profile = None
+    assert "error" in srv.tag_search_results("idx", "q", "gear")

@@ -65,7 +65,7 @@ uv sync
 | | `make_transformed_copy(path, translate, rotate_deg, axis)` | なし（ローカルのファイル） |
 | | `translation_stability(path, shifts, rotations_deg, timeout)` | `compare_parts` と同じ |
 | 検索 | `list_indexes`、`index_stats(index)`、`model_consistency(index)` | `GET /similarity/index/list`、`GET /similarity/index/{name}/stats`、`GET /similarity/index/{name}/model-consistency` |
-| | `search_similar(index, path または part_id, k, mode)` | `POST /similarity/index/{name}/search` または `/search-assembly`、`GET /client-config` |
+| | `search_similar(index, path または part_id, k, mode, min_score, untagged_only, kind, summary_only)` | `POST /similarity/index/{name}/search` または `/search-assembly`、`GET /client-config` |
 | | `list_parts(index, tag, filename, limit, offset, kind, tagged, include_paths)`、`get_part`、`get_part_thumbnail` | `GET /similarity/index/{name}/parts`、`.../parts/{id}/thumbnail` |
 | タグ | `list_tags`、`parts_by_tag` | `GET .../tags`、`GET .../parts?tags=` |
 | | `set_part_tags`、`tag_parts`、`untag_parts` | `PUT .../parts/{id}/tags`、`POST` / `DELETE .../tags/{tag}/parts` |
@@ -73,6 +73,10 @@ uv sync
 | | `map_tree(index, node, include_members, limit, offset, kind, k_max, part_id)` | `POST .../map/tree` |
 | | `map_catalogue(index, threshold, k_max, kind, family_kind, family, limit, offset)` | `POST .../map/catalogue` |
 | | `tag_suggestions(index, tag, thresholds, status, kind, accept, review, limit, offset)` | `GET .../tag-suggestions` |
+| 一括タグ付け | `tag_tree_node(index, node, tag, kind, k_max, dry_run, return_ids)` | `POST .../map/tree`、`GET .../parts`、`POST .../tags/{tag}/parts` |
+| | `tag_cluster(index, cluster, tag, clustering, n_clusters, outlier_threshold, kind, min_sim, dry_run, return_ids)` | `POST .../map`、`GET .../parts`、`POST .../tags/{tag}/parts` |
+| | `adopt_suggestions(index, tag, status, max_parts, min_similarity, thresholds, kind, dry_run, return_ids)` | `GET .../tag-suggestions`、`GET .../parts`、`POST .../tags/{tag}/parts` |
+| | `tag_search_results(index, part_id, tag, k, min_score, kind, dry_run, return_ids)` | `POST .../search?tagged=false`、`GET /client-config`、`GET .../parts`、`POST .../tags/{tag}/parts` |
 | 登録 | `create_index(name)` | `POST /similarity/index/create` |
 | | `register_files(index, paths, folder, recursive, retry_timeouts)` | `POST /files/upload-from-path`、`POST .../jobs/add` |
 | | `job_status`、`job_report` | `GET .../jobs/{id}`、`GET .../jobs/{id}/report` |
@@ -80,7 +84,7 @@ uv sync
 取り消せない操作（タグの廃止、全タグの一括削除、インデックスやパーツの削除）は
 意図的に用意していません。Web アプリで行ってください。
 
-応答はどれも数 KB 以内です。一覧には上限、総件数、`has_more` が付きます。
+応答はほとんどが数 KB 以内です。`search_similar` で `k` を大きく（最大 500）したときだけ大きくなるので、`summary_only` や `min_score` を使ってください。一覧には上限、総件数、`has_more` が付きます。
 1 回の呼び出しはおよそ 1 分以内に返ります。登録はジョブにして状態を確認する形で、
 `compare_parts` と `translation_stability` は `timeout` を受け取り、超えたときは
 途中までの結果に `timed_out` を付けて返します。
@@ -105,6 +109,17 @@ API の制約に関する注記:
   返します。`tag_suggestions` は、エンドポイントに `status` の絞り込みとオフセットが
   ないため、一覧全体を 1 回取得して MCP 側で絞り込み・ページングします。提案の採用は
   しません。タグ付けは `tag_parts` で行ってください。
+- 一括タグ付けのツールは、Web アプリの「Tag…」と同じように、ツリーのノード、クラスタ、
+  1 つのタグの提案、1 つの部品の類似検索結果を指定するだけでタグを付けます。対象はタグなしの
+  部品だけです（1 部品 1 タグ。何かタグが付いている部品は飛ばして数え、上書きしません）。
+  既定は `kind` が `part` の部品だけです。応答は件数の要約（`requested`、`tagged`、
+  タグ別の上位 5 を含む `skipped_already_tagged`、`skipped_kind`）で、ID は返しません。
+  `return_ids=true` のときだけ、付けた ID を最大 100 件返します。`dry_run=true` は書き込まずに
+  同じ要約を返すので、先に規模を確かめてください。実際の書き込みの前には一覧を読み直し、
+  500 件ずつ送ります。取り消しは `untag_parts` で行います。
+- `search_similar` は `k` を 500 まで受け付け、`min_score`、`untagged_only`（`tagged=false`）、
+  `kind`、`summary_only`（ヒット一覧の代わりに件数、スコアの最小・最大・中央値、タグ別件数）を
+  指定できます。各ヒットには `tags` が付きます。
 - 応答は MCP のプロセス内にキャッシュします（一覧は約 5 分、マップ・ツリー・カタログは
   約 30 分、提案は約 5 分）。このサーバーからタグを変更すると、キャッシュ内のタグを更新し、
   そのインデックスの提案とカタログのキャッシュを捨てます。Web アプリやほかのクライアント
